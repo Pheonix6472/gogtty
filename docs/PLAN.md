@@ -91,4 +91,5 @@ covers the same updates with more traffic.
 - GOG has no public API contract. Endpoints can change at any time.
 - The Linux console has no image protocol. gogtty draws covers into the
   framebuffer, or imitates them with blocks.
-- Friends are read-only: the list comes from GOG, chat is not implemented.
+- Friends are read-only: the list and their games come from GOG, chat is not
+  implemented.

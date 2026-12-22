@@ -116,6 +116,11 @@ async fn store_wishlist_and_social() {
 
     let friends = api.friends().await.unwrap();
     assert_eq!(friends.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Ada", "zoe"]);
+    let profile = api.profile(&friends[0]).await.unwrap().unwrap();
+    assert_eq!((profile.total, profile.games[0].seconds), (2, 5400));
+    assert_eq!(profile.games[0].achievements, Some(50.0));
+    assert!(profile.games[0].last_played > 0 && profile.games[1].last_played == 0);
+    assert!(api.profile(&friends[1]).await.unwrap().is_none(), "hidden");
 
     let (id, secret) = manifest::game_credentials(api, "1001").await.unwrap().unwrap();
     let list = api.achievements(&id, &secret).await.unwrap();

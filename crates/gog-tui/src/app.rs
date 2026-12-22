@@ -11,7 +11,8 @@ use gog_core::api::{StoreQuery, StoreSort};
 use gog_core::install::{Action as Job, Task};
 use gog_core::manifest::{LANGUAGES, language_name};
 use gog_core::models::{
-    Achievement, Friend, Game, GameDetails, Installed, Platform, StoreItem, TimeToBeat, User,
+    Achievement, Friend, Game, GameDetails, Installed, Platform, PlayedGame, Profile, StoreItem,
+    TimeToBeat, User,
 };
 use gog_core::saves::Direction;
 use gog_core::util::human_size;
@@ -228,6 +229,8 @@ pub enum Action {
     Log(String),
     Buy(StoreItem),
     Link(String),
+    Friend(Friend),
+    AllFriends,
     Wish(String, bool),
     CheckUpdates,
     Set(Apply, String),
@@ -369,6 +372,9 @@ pub struct App {
     pub store: Store,
     pub wishlist: Load<Vec<StoreItem>>,
     pub friends: Load<Vec<Friend>>,
+    /// The friend whose games are shown, and the position in them.
+    pub friend: Option<(Friend, View)>,
+    pub profiles: HashMap<String, Load<Option<Profile>>>,
     pub details: HashMap<String, Load<GameDetails>>,
     pub times: HashMap<String, Load<TimeToBeat>>,
     pub achievements: HashMap<String, Load<Vec<Achievement>>>,
@@ -463,6 +469,8 @@ impl App {
             },
             wishlist: Load::Idle,
             friends: Load::Idle,
+            friend: None,
+            profiles: HashMap::new(),
             details: HashMap::new(),
             times: HashMap::new(),
             achievements: HashMap::new(),
@@ -518,11 +526,19 @@ impl App {
     }
 
     pub fn view(&self) -> &View {
-        self.detail.as_ref().map_or(&self.pages[self.page as usize], |d| &d.view)
+        match (&self.detail, &self.friend) {
+            (Some(d), _) => &d.view,
+            (None, Some((_, view))) => view,
+            (None, None) => &self.pages[self.page as usize],
+        }
     }
 
     pub fn view_mut(&mut self) -> &mut View {
-        self.detail.as_mut().map_or(&mut self.pages[self.page as usize], |d| &mut d.view)
+        match (&mut self.detail, &mut self.friend) {
+            (Some(d), _) => &mut d.view,
+            (None, Some((_, view))) => view,
+            (None, None) => &mut self.pages[self.page as usize],
+        }
     }
 
     // Lookups -----------------------------------------------------------------
@@ -639,6 +655,7 @@ impl App {
             Page::Store => self.store.items.len(),
             Page::Wishlist => self.wishlist.ready().map_or(0, Vec::len),
             Page::Downloads => self.downloads.len(),
+            Page::Friends if self.friend.is_some() => self.friend_games().len(),
             Page::Friends => self.friends.ready().map_or(0, Vec::len),
             Page::Settings => self.setting_rows().len(),
         }
@@ -668,7 +685,16 @@ impl App {
                 .downloads
                 .get(n)
                 .map_or(Action::None, |d| Action::QueueMenu(d.task.game_id.clone())),
-            Page::Friends => Action::None,
+            Page::Friends if self.friend.is_some() => match self.friend_games().get(n) {
+                Some(g) if self.game(&g.id).is_some() => Action::Open(g.id.clone()),
+                Some(g) if !g.url.is_empty() => Action::Link(g.url.clone()),
+                _ => Action::None,
+            },
+            Page::Friends => self
+                .friends
+                .ready()
+                .and_then(|l| l.get(n))
+                .map_or(Action::None, |f| Action::Friend(f.clone())),
             Page::Settings => {
                 self.setting_rows().into_iter().nth(n).map_or(Action::None, |r| r.action)
             }
@@ -742,6 +768,15 @@ impl App {
                 ),
             ],
             Page::Downloads => vec![b("Check for updates", Action::CheckUpdates)],
+            Page::Friends if self.friend.is_some() => {
+                let name = self.friend.as_ref().map(|(f, _)| f.name.as_str()).unwrap_or_default();
+                let mut bar = vec![b("← All friends", Action::AllFriends)];
+                if let Ok(url) = gog_core::api::Api::profile_url(name) {
+                    bar.push(b("Profile on gog.com", Action::Link(url)));
+                }
+                bar.push(b("Refresh", Action::Refresh));
+                bar
+            }
             Page::Wishlist | Page::Friends => vec![b("Refresh", Action::Refresh)],
             Page::Settings => Vec::new(),
         }
@@ -1246,6 +1281,8 @@ impl App {
                 if user.is_none() {
                     self.wishlist = Load::Idle;
                     self.friends = Load::Idle;
+                    self.friend = None;
+                    self.profiles.clear();
                     self.achievements.clear();
                 }
                 self.user = user;
@@ -1304,7 +1341,14 @@ impl App {
             Event::Achievements(id, list) => {
                 self.achievements.insert(id, list.into());
             }
-            Event::Friends(list) => self.friends = list.into(),
+            Event::Friends(list) => {
+                self.friends = list.into();
+                self.clamp();
+            }
+            Event::Profile(id, p) => {
+                self.profiles.insert(id, p.into());
+                self.clamp();
+            }
             Event::Image(key, w, h, picture) => self.images.insert(key, w, h, picture),
             Event::InstallInfo(id, platform, language, info) => {
                 for o in &mut self.overlays {
@@ -1452,6 +1496,7 @@ impl App {
         self.page = page;
         self.detail = None;
         self.trail.clear();
+        self.friend = None;
         self.typing = false;
         if page == Page::Settings {
             self.outputs = display::outputs();
@@ -1469,6 +1514,19 @@ impl App {
             _ => {}
         }
         self.clamp();
+    }
+
+    pub fn friend_games(&self) -> &[PlayedGame] {
+        let Some((friend, _)) = &self.friend else { return &[] };
+        let profile = self.profiles.get(&friend.id).and_then(Load::ready);
+        profile.and_then(Option::as_ref).map_or(&[], |p| &p.games)
+    }
+
+    fn load_profile(&mut self, friend: &Friend) {
+        if !matches!(self.profiles.get(&friend.id), Some(Load::Ready(_) | Load::Loading)) {
+            self.profiles.insert(friend.id.clone(), Load::Loading);
+            self.send(Request::Profile(friend.clone()));
+        }
     }
 
     fn open(&mut self, id: String) {
@@ -1632,6 +1690,8 @@ impl App {
         if self.detail.is_some() {
             self.detail = self.trail.pop();
             self.clamp();
+        } else if self.friend.is_some() {
+            self.friend = None;
         } else if self.has_search() && !self.search_input().text().is_empty() {
             self.search_input().clear();
             self.searched(true);
@@ -1988,6 +2048,11 @@ impl App {
                 self.view_mut().zone = Zone::Body;
             }
             Action::Open(id) => self.open(id),
+            Action::Friend(friend) => {
+                self.load_profile(&friend);
+                self.friend = Some((friend, View::default()));
+            }
+            Action::AllFriends => self.friend = None,
             Action::Search => {
                 if self.detail.is_some() || !self.has_search() {
                     let page = if self.page == Page::Store { Page::Store } else { Page::Library };
@@ -2247,7 +2312,13 @@ impl App {
         match self.page {
             Page::Store => self.load_store(),
             Page::Wishlist => self.send(Request::Wishlist),
-            Page::Friends => self.send(Request::Friends),
+            Page::Friends => match self.friend.clone() {
+                Some((friend, _)) => {
+                    self.profiles.remove(&friend.id);
+                    self.load_profile(&friend);
+                }
+                None => self.send(Request::Friends),
+            },
             Page::Downloads => self.act(Action::CheckUpdates),
             Page::Library | Page::Settings => self.send(Request::Refresh),
         }

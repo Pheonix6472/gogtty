@@ -138,6 +138,28 @@ pub struct Friend {
     pub name: String,
 }
 
+/// What a friend shows on their profile.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Profile {
+    /// The games played last, newest first.
+    pub games: Vec<PlayedGame>,
+    /// Number of all games.
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlayedGame {
+    pub id: String,
+    pub title: String,
+    /// Store page.
+    pub url: String,
+    pub seconds: u64,
+    /// Unix time, zero if unknown.
+    pub last_played: i64,
+    /// Achievements in percent.
+    pub achievements: Option<f32>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Achievement {
     pub name: String,

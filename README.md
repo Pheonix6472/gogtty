@@ -8,7 +8,7 @@
 
 [Install](#install) · [Use](#use) · [Your data](#your-data) · [Troubleshooting](#troubleshooting) · [Development](#development)
 
-![The library with covers](docs/images/library.png)
+![The library in kitty](docs/images/desktop-library.jpg)
 
 </div>
 
@@ -18,8 +18,7 @@ wishlist. It needs no display manager and no desktop: on a console, every game
 gets its own [gamescope](https://github.com/ValveSoftware/gamescope), and when
 the game ends you are back in gogtty.
 
-It is not affiliated with or endorsed by GOG sp. z o.o. All pictures here show
-the demo mode with invented games.
+It is not affiliated with or endorsed by GOG sp. z o.o.
 
 ## Features
 
@@ -42,6 +41,8 @@ the demo mode with invented games.
 
 - Store with search, prices, wishlist and GOG's own checkout page
 - Time to beat: main story, with sides, 100%
+- Friends with the games they play, their playtime and achievements, if their
+  GOG profile shows them
 - Links in descriptions open the linked game or page
 
 **Feel at home in the terminal**
@@ -54,11 +55,19 @@ the demo mode with invented games.
 
 ## Pictures
 
+On a bare console, without any desktop. The covers are drawn straight into the
+framebuffer:
+
+![The library on a Linux console](docs/images/console-library.jpg)
+
 | | |
 |---|---|
-| ![Game page](docs/images/game.png) Game page | ![Options](docs/images/options.png) Options of a game |
-| ![Store](docs/images/store.png) Store | ![Downloads](docs/images/downloads.png) Downloads |
-| ![Settings](docs/images/settings.png) Settings | ![Blocks](docs/images/console.png) 16 colours, without graphics support |
+| ![Game page on a console](docs/images/console-game.jpg) Game page on a console | ![Game page in kitty](docs/images/desktop-game.jpg) Game page in kitty |
+| ![Store](docs/images/desktop-store.jpg) Store | ![Options of a game](docs/images/desktop-options.jpg) Options of a game |
+| ![Settings](docs/images/desktop-settings.jpg) Settings | ![Store on a console](docs/images/console-store.jpg) Store on a console |
+
+Names and folders are blurred. Covers and screenshots of the games belong to
+their owners. gogtty does not contain them, it loads them from GOG.
 
 ## Install
 
@@ -182,7 +191,7 @@ under Options.
 ## Limits
 
 - GOG has no official API for clients. Things can break when GOG changes them.
-- Friends are shown, chat is not supported.
+- There is no chat with friends.
 - Native Linux versions have no cloud saves and no achievements.
 - The bonus content and offline installers of a game are not offered.
 

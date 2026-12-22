@@ -246,6 +246,10 @@ impl Live {
                 self.send(Event::Achievements(id, list));
             }
             Request::Friends => self.send(Event::Friends(text(i.api.friends().await))),
+            Request::Profile(friend) => {
+                let profile = text(i.api.profile(&friend).await);
+                self.send(Event::Profile(friend.id, profile));
+            }
             Request::Image { key, width, height, canvas } => {
                 let _slot = i.image_slots.acquire().await;
                 let data = self.image(&key).await;

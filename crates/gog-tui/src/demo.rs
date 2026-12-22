@@ -9,8 +9,8 @@ use gog_core::api::StoreSort;
 use gog_core::db::Playtime;
 use gog_core::install::{Action, Task};
 use gog_core::models::{
-    Achievement, Friend, Game, GameDetails, Installed, Platform, Price, StoreItem, StorePage,
-    TimeToBeat, User,
+    Achievement, Friend, Game, GameDetails, Installed, Platform, PlayedGame, Price, Profile,
+    StoreItem, StorePage, TimeToBeat, User,
 };
 use gog_core::util;
 use gog_run::launch::GameOptions;
@@ -379,6 +379,32 @@ impl Demo {
                 let names = ["Marlow_77", "pixelwitch", "SaltyCaptain", "tea.and.dice"];
                 let list = names.iter().map(|n| Friend { id: (*n).into(), name: (*n).into() });
                 self.send(Event::Friends(Ok(list.collect())));
+            }
+            Request::Profile(friend) => {
+                nap(150).await;
+                let owned = library_games().into_iter().map(|g| (g.id, g.title, String::new()));
+                let others = store_items()
+                    .into_iter()
+                    .map(|i| (i.id, i.title, format!("https://www.gog.com/en/game/{}", i.slug)));
+                let mut games: Vec<PlayedGame> = owned
+                    .chain(others)
+                    .map(|(id, title, url)| {
+                        (art::seed(&(friend.name.clone() + &title)), id, title, url)
+                    })
+                    .filter(|(seed, ..)| seed % 3 == 0)
+                    .map(|(seed, id, title, url)| PlayedGame {
+                        id,
+                        title,
+                        url,
+                        seconds: u64::from(seed % 200_000),
+                        last_played: util::now() - i64::from(seed % 400) * 86400,
+                        achievements: (seed % 2 == 0).then_some((seed / 7 % 101) as f32),
+                    })
+                    .collect();
+                games.sort_by_key(|g| -g.last_played);
+                let total = games.len() as u64;
+                let profile = (friend.name != "tea.and.dice").then_some(Profile { games, total });
+                self.send(Event::Profile(friend.id, Ok(profile)));
             }
             Request::Image { key, width, height, canvas } => {
                 let name = match &key {

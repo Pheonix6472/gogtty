@@ -380,6 +380,28 @@ impl Api {
         Ok(friends)
     }
 
+    /// Profile page of a user on gog.com.
+    pub fn profile_url(name: &str) -> Result<String> {
+        if name.is_empty()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            return Err(Error::other("This user has no profile page"));
+        }
+        Ok(format!("https://www.gog.com/u/{name}"))
+    }
+
+    /// Games on the profile of a friend, as far as the user may see them. `None`
+    /// if they are hidden.
+    pub async fn profile(&self, friend: &Friend) -> Result<Option<Profile>> {
+        let page = Self::profile_url(&friend.name)?;
+        let page = page.replace("https://www.gog.com", &self.endpoints.embed);
+        let url = format!("{page}/games/stats?sort=recent_playtime&order=desc&page=1");
+        match self.authed::<Value>("the profile", |c| c.get(&url)).await {
+            Err(Error::Http { status: 401 | 403 | 404, .. }) => Ok(None),
+            other => Ok(Some(parse_profile(&friend.id, &other?))),
+        }
+    }
+
     pub async fn achievements(&self, client_id: &str, secret: &str) -> Result<Vec<Achievement>> {
         #[derive(Deserialize)]
         struct Raw {
@@ -665,6 +687,32 @@ impl Product {
             ..Default::default()
         }
     }
+}
+
+fn parse_profile(user: &str, raw: &Value) -> Profile {
+    let items = raw["_embedded"]["items"].as_array().map_or(&[][..], Vec::as_slice);
+    let games = items.iter().filter_map(|i| {
+        let game = &i["game"];
+        // An empty list instead of an object for games never played.
+        let stats = &i["stats"][user];
+        let path = game["url"].as_str().unwrap_or_default();
+        Some(PlayedGame {
+            id: text(&game["id"])?,
+            title: clean(game["title"].as_str()?),
+            url: if path.starts_with("/en/") {
+                format!("https://www.gog.com{path}")
+            } else {
+                String::new()
+            },
+            seconds: stats["playtime"].as_u64().unwrap_or(0) * 60,
+            last_played: stats["lastSession"]
+                .as_str()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map_or(0, |t| t.timestamp()),
+            achievements: stats["achievementsPercentage"].as_f64().map(|p| p as f32),
+        })
+    });
+    Profile { games: games.collect(), total: raw["total"].as_u64().unwrap_or(0) }
 }
 
 fn parse_store_page(html: &str) -> Option<(String, TimeToBeat)> {

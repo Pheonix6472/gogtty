@@ -266,6 +266,7 @@ impl Mock {
             .route("/auth/token", get(token))
             .route("/embed/userData.json", get(user))
             .route("/www/en/game/{slug}", get(store_page))
+            .route("/embed/u/{name}/games/stats", get(profile))
             .route("/embed/user/data/games", get(owned))
             .route("/embed/account/getFilteredProducts", get(library))
             .route("/embed/user/wishlist.json", get(wishlist))
@@ -476,6 +477,18 @@ async fn catalog(Query(q): Query<HashMap<String, String>>) -> Answer {
 async fn friends(State(m): State<Mock>, h: HeaderMap) -> Answer {
     m.check(&h)?;
     ok(json!({"items": [{"user_id": "8", "username": "zoe"}, {"user_id": "7", "username": "Ada"}]}))
+}
+
+async fn profile(State(m): State<Mock>, h: HeaderMap, Path(name): Path<String>) -> Answer {
+    m.check(&h)?;
+    if name != "Ada" {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    ok(json!({"page": 1, "total": 2, "_embedded": {"items": [
+        {"game": {"id": "1001", "title": "Mock Quest", "url": "/en/game/mock_1001"},
+         "stats": {"7": {"playtime": 90, "lastSession": "2026-05-01T10:00:00+00:00",
+                         "achievementsPercentage": 50}}},
+        {"game": {"id": "9", "title": "Never Played", "url": "/en/game/never"}, "stats": []}]}}))
 }
 
 async fn achievements(h: HeaderMap) -> Answer {

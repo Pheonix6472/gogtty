@@ -533,6 +533,30 @@ fn whole_life_of_a_game() {
 
 /// The console path with a stand-in for gamescope: the UI lets go of the
 /// terminal, the game runs, the UI comes back.
+#[test]
+fn friends_and_their_games() {
+    let mut t = Tui::start(&["--demo"], (120, 40), &[]);
+    t.sees("Library  23");
+    t.keys("5");
+    t.sees("Marlow_77");
+    t.press(&[DOWN, UP, ENTER]);
+    t.sees("in your library");
+    t.sees("Profile on gog.com");
+    // Into a game and back to the same place.
+    t.press(&[DOWN, ENTER]);
+    t.sees("About");
+    t.keys(ESC);
+    t.sees("in your library");
+    t.keys(ESC);
+    t.sees("pixelwitch");
+    t.loses("in your library");
+    // The last friend hides their games.
+    t.press(&[DOWN, DOWN, DOWN, ENTER]);
+    t.sees("hides their games");
+    t.click("All friends");
+    t.sees("pixelwitch");
+}
+
 /// What a phone does with the page behind the QR code.
 fn phone_signs_in(screen: &str) {
     let url = screen.split_whitespace().find(|w| w.starts_with("http://")).expect("an address");

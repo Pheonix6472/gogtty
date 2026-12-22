@@ -17,6 +17,8 @@ works. The lists below are about the tests made during development.
 
 ## Tested against the real thing
 
+- Library, game pages and friends with a real account, in kitty and on a real
+  console with covers in the framebuffer (the pictures in the README)
 - GOG store: catalogue, sorting, search, prices, details, covers
 - Manifests of two real games, save locations
 - A real download from GOG's CDN (DOSBox), including damage and repair
@@ -38,6 +40,7 @@ works. The lists below are about the tests made during development.
 ## Tested with stand-ins
 
 - Pictures on a console: written to an ordinary file instead of `/dev/fb0`
+- The games of a friend. With a real account only a hidden profile was tried
 - Signing in with a phone: page, wrong and right codes, closing again
 - Mouse speed per game: arrives in the gamescope command line
 - Whole life of a game in a pseudo-terminal: login by pasted address, install,
@@ -51,7 +54,7 @@ works. The lists below are about the tests made during development.
 
 ## Not covered by these tests
 
-- Real login, library, friends, achievements, cloud saves
+- Achievements and cloud saves with a real account
 - Opening the login page from the TUI. The browser and the hand-over were
   tested separately
 - gamescope on DRM, Super+Q with a real keyboard, console mouse
@@ -60,7 +63,6 @@ works. The lists below are about the tests made during development.
 - Signing in with a real phone and a real account
 - A purchase
 - Checkout without signing in again. It needs a signed-in browser
-- Covers in the framebuffer of a real console
 - Frame limit and mouse speed in a real game
 
 ## Decisions

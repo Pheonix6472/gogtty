@@ -324,11 +324,15 @@ impl App {
             Page::Library => Some(self.shown_games().len()),
             Page::Store if self.store.total > 0 => Some(self.store.total as usize),
             Page::Wishlist => self.wishlist.ready().map(Vec::len),
+            Page::Friends if self.friend.is_some() => None,
             Page::Friends => self.friends.ready().map(Vec::len),
             _ => None,
         };
         let t = &self.theme;
         let mut title = vec![Span::styled(self.page.label(), Style::new().fg(t.text).bold())];
+        if let Some((friend, _)) = &self.friend {
+            title.push(Span::styled(format!("  {}", friend.name), Style::new().fg(t.accent)));
+        }
         if let Some(n) = count {
             title.push(Span::styled(format!("  {n}"), Style::new().fg(t.dim)));
         }
@@ -344,6 +348,7 @@ impl App {
             Page::Store => self.draw_store(f, body),
             Page::Wishlist => self.draw_wishlist(f, body),
             Page::Downloads => self.draw_downloads(f, body),
+            Page::Friends if self.friend.is_some() => self.draw_friend(f, body),
             Page::Friends => self.draw_friends(f, body),
             Page::Settings => {
                 let rows = self.setting_rows();
@@ -836,6 +841,85 @@ impl App {
                 Span::styled("  ● ", Style::new().fg(t.card(&name))),
                 Span::raw(name),
             ]);
+            if n == item && focus {
+                line = line.style(Style::new().bg(t.raised).bold());
+            }
+            f.render_widget(line, rect);
+            self.hit(rect, Hit::Item(n));
+        }
+    }
+
+    /// What a friend plays.
+    fn draw_friend(&mut self, f: &mut Frame, area: Rect) {
+        let Some((friend, _)) = &self.friend else { return };
+        let profile = match self.profiles.get(&friend.id) {
+            None | Some(Load::Idle | Load::Loading) => {
+                return self.message(f, area, "Loading…", "");
+            }
+            Some(Load::Failed(e)) => {
+                return self.message(f, area, "The profile could not be loaded", e);
+            }
+            Some(Load::Ready(None)) => {
+                return self.message(
+                    f,
+                    area,
+                    "No games to see here",
+                    "Your friend hides their games in the privacy settings of GOG. \
+                     The page on gog.com may show more once you are signed in there.",
+                );
+            }
+            Some(Load::Ready(Some(p))) if p.games.is_empty() => {
+                return self.message(f, area, "No games to show", "");
+            }
+            Some(Load::Ready(Some(p))) => p.clone(),
+        };
+        let common = profile.games.iter().filter(|g| self.game(&g.id).is_some()).count();
+        let shown = profile.games.len();
+        let t = &self.theme;
+        let mut facts = format!("{} games", profile.total);
+        if profile.total > shown as u64 {
+            facts += &format!(", the last {shown} played are shown");
+        }
+        let dim = Style::new().fg(t.dim);
+        let head = Line::from(vec![
+            Span::styled(facts, dim),
+            Span::styled("   ● ", Style::new().fg(t.good)),
+            Span::styled(format!("{common} in your library"), dim),
+        ]);
+        f.render_widget(head, at(area.x, area.y, area.width, 1, area));
+        let area = at(area.x, area.y + 2, area.width, area.height.saturating_sub(2), area);
+        let rows = usize::from(area.height).max(1);
+        self.page_rows = rows;
+        let item = self.view().item;
+        let scroll = &mut self.view_mut().scroll;
+        *scroll = (*scroll).clamp((item + 1).saturating_sub(rows), item);
+        let first = *scroll;
+        let focus = self.focused(Zone::Body);
+        // Columns that do not fit are left out.
+        let wide = area.width >= 84;
+        let title_width = usize::from(area.width).saturating_sub(if wide { 54 } else { 22 });
+        for (n, g) in profile.games.iter().enumerate().skip(first).take(rows) {
+            let t = &self.theme;
+            let rect = at(area.x, area.y + (n - first) as u16, area.width, 1, area);
+            let mine = self.game(&g.id).is_some();
+            let title = cut(&g.title, title_width.saturating_sub(2));
+            let gap = title_width.saturating_sub(title.width());
+            let played = match g.seconds {
+                0 => "not played".into(),
+                s => human_duration(s),
+            };
+            let dim = Style::new().fg(t.dim);
+            let mut line = vec![
+                Span::styled(if mine { " ● " } else { "   " }, Style::new().fg(t.good)),
+                Span::raw(title + &" ".repeat(gap)),
+                Span::styled(format!("{played:>12}"), dim),
+            ];
+            if wide {
+                let last = if g.last_played == 0 { String::new() } else { ago(g.last_played) };
+                let done = g.achievements.map_or(String::new(), |p| format!("{p:.0}% achieved"));
+                line.push(Span::styled(format!("{last:>17}{done:>18}"), dim));
+            }
+            let mut line = Line::from(line);
             if n == item && focus {
                 line = line.style(Style::new().bg(t.raised).bold());
             }

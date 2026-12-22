@@ -4,8 +4,8 @@ use gog_core::api::StoreQuery;
 use gog_core::db::Playtime;
 use gog_core::install::Task;
 use gog_core::models::{
-    Achievement, Friend, Game, GameDetails, Installed, Platform, StoreItem, StorePage, TimeToBeat,
-    User,
+    Achievement, Friend, Game, GameDetails, Installed, Platform, Profile, StoreItem, StorePage,
+    TimeToBeat, User,
 };
 use gog_core::saves::Direction;
 use gog_run::launch::GameOptions;
@@ -50,6 +50,7 @@ pub enum Request {
     Details(String),
     Achievements(String),
     Friends,
+    Profile(Friend),
     Image {
         key: ImageKey,
         width: u16,
@@ -149,6 +150,8 @@ pub enum Event {
     Open(Box<StoreItem>),
     Achievements(String, Answer<Vec<Achievement>>),
     Friends(Answer<Vec<Friend>>),
+    /// Friend id and profile, `None` if it is hidden.
+    Profile(String, Answer<Option<Profile>>),
     Image(ImageKey, u16, u16, Option<Picture>),
     InstallInfo(String, Platform, String, Answer<InstallInfo>),
     Downloads(Vec<Download>),
