@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=gogtty
+Comment=Unofficial GOG client for the terminal
+Exec=gogtty
+Icon=gogtty
+Terminal=true
+Categories=Game;
+Keywords=GOG;games;
