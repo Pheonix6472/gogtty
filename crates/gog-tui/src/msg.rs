@@ -1,0 +1,156 @@
+//! Messages between the UI and the backend.
+
+use gog_core::api::StoreQuery;
+use gog_core::db::Playtime;
+use gog_core::install::Task;
+use gog_core::models::{
+    Achievement, Friend, Game, GameDetails, Installed, Platform, StoreItem, StorePage, User,
+};
+use gog_core::saves::Direction;
+use gog_run::launch::GameOptions;
+use gog_run::runtimes::Tool;
+use ratatui_image::picker::Picker;
+use ratatui_image::protocol::Protocol;
+use tokio::sync::oneshot;
+
+use crate::settings::Settings;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ImageKey {
+    /// Vertical cover of a game, with the library's picture as a fallback.
+    Cover(String, Option<String>),
+    Url(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueOp {
+    Pause,
+    Resume,
+    First,
+    Cancel,
+    /// Remove a finished or failed entry.
+    Clear,
+}
+
+pub enum Request {
+    /// Load everything for the start screen, first from disk, then from GOG.
+    Start,
+    Refresh,
+    Login,
+    LoginCode(String),
+    Logout,
+    Store(StoreQuery),
+    Wishlist,
+    SetWishlisted(String, bool),
+    Checkout(String),
+    Details(String),
+    Achievements(String),
+    Friends,
+    Image {
+        key: ImageKey,
+        width: u16,
+        height: u16,
+        picker: Box<Picker>,
+    },
+    InstallInfo {
+        game: String,
+        platform: Platform,
+        language: String,
+        library: std::path::PathBuf,
+    },
+    Enqueue(Task),
+    Queue(String, QueueOp),
+    Uninstall(String, bool),
+    CheckUpdates,
+    PlayTasks(String),
+    Launch {
+        game: String,
+        task: usize,
+        /// Skip the save sync, after the user chose to.
+        skip_saves: bool,
+    },
+    SyncSaves(String, Direction),
+    Options(String),
+    SetOptions(String, GameOptions),
+    SetSettings(Box<Settings>),
+    InstallTool(Tool),
+    Log(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadState {
+    Queued,
+    Running,
+    Paused,
+    Done(String),
+    Failed(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Download {
+    pub task: Task,
+    pub state: DownloadState,
+    pub done: u64,
+    pub total: u64,
+    /// Bytes per second from the network.
+    pub speed: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Library {
+    pub games: Vec<Game>,
+    pub installed: Vec<Installed>,
+    pub playtimes: std::collections::HashMap<String, Playtime>,
+}
+
+#[derive(Debug, Clone)]
+pub struct InstallInfo {
+    pub download: u64,
+    pub disk: u64,
+    pub free: Option<u64>,
+    /// The language that will be installed.
+    pub language: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ToolState {
+    pub versions: Vec<(Tool, Option<String>)>,
+    /// Tool being downloaded, received and total bytes.
+    pub busy: Option<(Tool, u64, u64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Info,
+    Good,
+    Error,
+}
+
+/// Errors arrive as text, already worded for the user.
+pub type Answer<T> = Result<T, String>;
+
+pub enum Event {
+    Library(Library),
+    User(Option<User>),
+    Store(StoreQuery, Answer<StorePage>),
+    Wishlist(Answer<Vec<StoreItem>>),
+    Details(String, Box<Answer<GameDetails>>),
+    Achievements(String, Answer<Vec<Achievement>>),
+    Friends(Answer<Vec<Friend>>),
+    Image(ImageKey, u16, u16, Option<Box<Protocol>>),
+    InstallInfo(String, Platform, String, Answer<InstallInfo>),
+    Downloads(Vec<Download>),
+    PlayTasks(String, Vec<String>),
+    /// What is going on with the running game or window.
+    Activity(Option<String>),
+    SaveConflict(String, Vec<String>),
+    /// Windows games need Proton first.
+    ToolsMissing(String),
+    Options(String, GameOptions),
+    Tools(ToolState),
+    Log(String, String),
+    Toast(Level, String),
+    /// Release the terminal, then answer.
+    Suspend(oneshot::Sender<()>),
+    Resume,
+}

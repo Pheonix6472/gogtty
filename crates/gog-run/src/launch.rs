@@ -32,6 +32,11 @@ pub struct GameOptions {
     pub cloud_saves: Option<bool>,
 }
 
+/// Split like a shell, without expanding anything.
+pub fn split_words(s: &str, what: &str) -> Result<Vec<String>> {
+    shell_words::split(s).map_err(|_| Error::other(format!("Unbalanced quotes in {what}")))
+}
+
 /// Command line for one play task.
 pub fn game_step(
     task: &PlayTask,
@@ -39,12 +44,9 @@ pub fn game_step(
     options: &GameOptions,
     proton: Option<&Proton>,
 ) -> Result<Step> {
-    let split = |s: &str, what: &str| {
-        shell_words::split(s).map_err(|_| Error::other(format!("Unbalanced quotes in {what}")))
-    };
     let mut argv = vec![task.program.display().to_string()];
     argv.extend(task.args.iter().cloned());
-    argv.extend(split(&options.arguments, "the arguments")?);
+    argv.extend(split_words(&options.arguments, "the arguments")?);
     let mut step = match platform {
         Platform::Linux => {
             Step { label: task.name.clone(), argv, wait_for_children: true, ..Step::default() }
@@ -54,7 +56,7 @@ pub fn game_step(
             proton.step(&task.name, argv, false)
         }
     };
-    let mut wrapper = split(&options.wrapper, "the wrapper")?;
+    let mut wrapper = split_words(&options.wrapper, "the wrapper")?;
     if let Some(first) = wrapper.first()
         && which(first).is_none()
         && !Path::new(first).is_file()
@@ -64,7 +66,7 @@ pub fn game_step(
     wrapper.append(&mut step.argv);
     step.argv = wrapper;
     step.cwd = Some(task.cwd.clone());
-    for pair in split(&options.environment, "the environment")? {
+    for pair in split_words(&options.environment, "the environment")? {
         let (key, value) = pair
             .split_once('=')
             .filter(|(k, _)| !k.is_empty())

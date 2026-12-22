@@ -258,10 +258,14 @@ impl Api {
             let raw: Vec<Product> = self.get(url, "product data").await?;
             let mut found: HashMap<String, Product> =
                 raw.into_iter().map(|p| (p.id.clone(), p)).collect();
-            let tasks = chunk.iter().filter_map(|id| found.remove(id)).map(|p| async {
-                let price = self.price(&p.id, locale).await.ok().flatten();
-                p.into_item(price)
-            });
+            let wanted: Vec<Product> = chunk.iter().filter_map(|id| found.remove(id)).collect();
+            let mut tasks = Vec::new();
+            for p in wanted {
+                tasks.push(async move {
+                    let price = self.price(&p.id, locale).await.ok().flatten();
+                    p.into_item(price)
+                });
+            }
             items.extend(futures::future::join_all(tasks).await);
         }
         Ok(items)

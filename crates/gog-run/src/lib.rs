@@ -5,6 +5,7 @@ pub mod comet;
 pub mod display;
 pub mod gamescope;
 pub mod launch;
+pub mod mouse;
 pub mod plan;
 pub mod runtimes;
 pub mod session;

@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
-use futures::stream::{self, StreamExt, TryStreamExt};
+use futures::future::BoxFuture;
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use md5::{Digest, Md5};
 use reqwest::StatusCode;
 use reqwest::header::RANGE;
@@ -151,19 +152,24 @@ impl Job<'_> {
 
         let connections = Arc::new(Semaphore::new(self.connections.max(1)));
         let written = AtomicU64::new(0);
-        let tasks = work.iter().map(|(entry, previous, dest)| {
-            let (connections, written, journal) = (&connections, &written, &journal);
-            async move {
-                if self.cancel.is_cancelled() {
-                    return Err(Error::Cancelled);
+        // Boxed and collected, the compiler cannot prove `Send` otherwise.
+        let tasks: Vec<BoxFuture<'_, Result<()>>> = work
+            .iter()
+            .map(|(entry, previous, dest)| {
+                let (connections, written, journal) = (&connections, &written, &journal);
+                async move {
+                    if self.cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    if self.file(entry, *previous, dest, connections).await? {
+                        written.fetch_add(1, Relaxed);
+                    }
+                    journal.add(&entry.path);
+                    Ok(())
                 }
-                if self.file(entry, *previous, dest, connections).await? {
-                    written.fetch_add(1, Relaxed);
-                }
-                journal.add(&entry.path);
-                Ok(())
-            }
-        });
+                .boxed()
+            })
+            .collect();
         let all = stream::iter(tasks).buffer_unordered(FILES_AT_ONCE).try_collect::<Vec<()>>();
         tokio::select! {
             result = all => { result?; }
@@ -292,33 +298,38 @@ impl Job<'_> {
         let file = Arc::new(file);
         let old = File::open(dest).ok().map(Arc::new);
 
-        let tasks = layout.iter().map(|(at, chunk)| {
-            let (file, old, part) = (file.clone(), old.clone(), part.clone());
-            let source = local.get(&chunk.md5).copied();
-            let connections = connections.clone();
-            async move {
-                let (c, f, at) = (chunk.clone(), file.clone(), *at);
-                let have = blocking(move || {
-                    if read_chunk(&f, at, &c).is_some() {
-                        return Ok(true);
+        let tasks: Vec<BoxFuture<'_, Result<()>>> = layout
+            .iter()
+            .map(|(at, chunk)| {
+                let (file, old, part) = (file.clone(), old.clone(), part.clone());
+                let source = local.get(&chunk.md5).copied();
+                let connections = connections.clone();
+                async move {
+                    let (c, f, at) = (chunk.clone(), file.clone(), *at);
+                    let have = blocking(move || {
+                        if read_chunk(&f, at, &c).is_some() {
+                            return Ok(true);
+                        }
+                        if let Some(data) =
+                            old.zip(source).and_then(|(old, from)| read_chunk(&old, from, &c))
+                        {
+                            f.write_all_at(&data, at).at(&part)?;
+                            return Ok(true);
+                        }
+                        Ok(false)
+                    })
+                    .await?;
+                    if !have {
+                        let _permit =
+                            connections.acquire().await.expect("semaphore is never closed");
+                        self.fetch_chunk(entry, chunk, file, at).await?;
                     }
-                    if let Some(data) =
-                        old.zip(source).and_then(|(old, from)| read_chunk(&old, from, &c))
-                    {
-                        f.write_all_at(&data, at).at(&part)?;
-                        return Ok(true);
-                    }
-                    Ok(false)
-                })
-                .await?;
-                if !have {
-                    let _permit = connections.acquire().await.expect("semaphore is never closed");
-                    self.fetch_chunk(entry, chunk, file, at).await?;
+                    self.progress.done.fetch_add(chunk.size, Relaxed);
+                    Ok(())
                 }
-                self.progress.done.fetch_add(chunk.size, Relaxed);
-                Ok::<_, Error>(())
-            }
-        });
+                .boxed()
+            })
+            .collect();
         stream::iter(tasks)
             .buffer_unordered(self.connections.max(1))
             .try_collect::<Vec<()>>()

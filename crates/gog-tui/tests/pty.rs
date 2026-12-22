@@ -1,0 +1,449 @@
+//! Drives the real program in a pseudo-terminal and reads its screen back.
+
+#[path = "../../gog-core/tests/mock/mod.rs"]
+mod mock;
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+const UP: &str = "\x1b[A";
+const DOWN: &str = "\x1b[B";
+const RIGHT: &str = "\x1b[C";
+const LEFT: &str = "\x1b[D";
+const ENTER: &str = "\r";
+const ESC: &str = "\x1b";
+
+fn cells(n: u16) -> std::num::NonZeroU16 {
+    n.try_into().unwrap()
+}
+
+struct Screen {
+    parser: vt100::Parser,
+    /// Everything the program wrote, for checks of the clean-up at the end.
+    raw: Vec<u8>,
+}
+
+struct Tui {
+    screen: Arc<Mutex<Screen>>,
+    writer: Box<dyn Write + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    master: Box<dyn MasterPty + Send>,
+}
+
+impl Tui {
+    fn start(args: &[&str], size: (u16, u16), env: &[(&str, &str)]) -> Self {
+        let (cols, rows) = size;
+        let pair = native_pty_system()
+            .openpty(PtySize { rows, cols, pixel_width: cols * 10, pixel_height: rows * 20 })
+            .unwrap();
+        let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_gogtty"));
+        cmd.args(args);
+        cmd.env("TERM", "xterm-256color");
+        // Never touch the desktop this test runs on.
+        for var in ["DISPLAY", "WAYLAND_DISPLAY", "KITTY_WINDOW_ID", "TERM_PROGRAM", "TMUX"] {
+            cmd.env_remove(var);
+        }
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let writer = pair.master.take_writer().unwrap();
+        let screen = Arc::new(Mutex::new(Screen {
+            parser: vt100::Parser::new(cells(rows), cells(cols), 0),
+            raw: Vec::new(),
+        }));
+        let sink = screen.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0; 8192];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                let mut s = sink.lock().unwrap();
+                s.parser.process(&buf[..n]);
+                s.raw.extend_from_slice(&buf[..n]);
+            }
+        });
+        let mut tui = Self { screen, writer, child, master: pair.master };
+        // Answer the question for terminal abilities like a plain terminal.
+        if !env.contains(&("TERM", "linux")) {
+            std::thread::sleep(Duration::from_millis(200));
+            tui.keys("\x1b[?62;c");
+        }
+        tui
+    }
+
+    fn text(&self) -> String {
+        self.screen.lock().unwrap().parser.screen().contents()
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.writer.write_all(keys.as_bytes()).unwrap();
+        self.writer.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+    }
+
+    fn press(&mut self, keys: &[&str]) {
+        for k in keys {
+            self.keys(k);
+        }
+    }
+
+    /// Wait until `check` accepts the screen.
+    #[track_caller]
+    fn until(&self, what: &str, check: impl Fn(&str) -> bool) {
+        let end = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < end {
+            if check(&self.text()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("waiting for {what:?}, the screen shows:\n{}", self.text());
+    }
+
+    #[track_caller]
+    fn sees(&self, text: &str) {
+        self.until(text, |s| s.contains(text));
+    }
+
+    #[track_caller]
+    fn loses(&self, text: &str) {
+        self.until(&format!("no {text}"), |s| !s.contains(text));
+    }
+
+    /// Left click on the first occurrence of `text`.
+    fn click(&mut self, text: &str) {
+        let screen = self.text();
+        let (row, line) = screen.lines().enumerate().find(|(_, l)| l.contains(text)).unwrap();
+        let col = line[..line.find(text).unwrap()].chars().count() + 1;
+        self.keys(&format!("\x1b[<0;{};{}M\x1b[<0;{};{}m", col + 1, row + 1, col + 1, row + 1));
+    }
+
+    #[track_caller]
+    fn exits(&mut self) {
+        let end = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < end {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert!(status.success(), "{status:?}");
+                std::thread::sleep(Duration::from_millis(50));
+                let screen = self.screen.lock().unwrap();
+                let raw = String::from_utf8_lossy(&screen.raw);
+                let tail = &raw[raw.rfind("\x1b[?1049l").expect("left the alternate screen")..];
+                assert!(tail.contains("\x1b[?25h"), "cursor is visible again");
+                assert!(raw.contains("\x1b[?1000l") && raw.contains("\x1b[?2004l"));
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("still running:\n{}", self.text());
+    }
+}
+
+impl Drop for Tui {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+#[test]
+fn keyboard_reaches_everything() {
+    let mut t = Tui::start(&["--demo"], (120, 40), &[]);
+    t.sees("Ashes of Meridian");
+    // Grid to the toolbar and through a menu.
+    t.press(&[UP, RIGHT, ENTER]);
+    t.sees("Not installed");
+    t.press(&[DOWN, ENTER]);
+    t.sees("Library  5");
+    // Back to all games, then through the sidebar.
+    t.press(&[ENTER, UP, ENTER]);
+    t.sees("Library  23");
+    t.press(&[ESC]);
+    std::thread::sleep(Duration::from_millis(100));
+    t.press(&[DOWN]);
+    t.sees("Below the Orchard");
+    t.press(&[DOWN]);
+    t.sees("Wishlist  3");
+    t.press(&[DOWN]);
+    t.sees("No downloads");
+    t.press(&[DOWN]);
+    t.sees("pixelwitch");
+    t.press(&[DOWN]);
+    t.sees("Install folder");
+    // Change a setting: the menu starts at the current value.
+    t.press(&[RIGHT, DOWN, DOWN, DOWN]);
+    t.sees("Suggest the native build");
+    t.press(&[ENTER]);
+    t.until("setting off", |s| {
+        s.lines().any(|l| l.contains("Prefer Linux versions") && l.contains("Off"))
+    });
+    t.press(&["?"]);
+    t.sees("Alt+F4");
+    t.press(&[ESC]);
+    t.loses("Alt+F4");
+    t.press(&["q"]);
+    t.sees("Quit gogtty?");
+    t.press(&[ENTER]);
+    t.exits();
+}
+
+#[test]
+fn search_install_and_mouse() {
+    let mut t = Tui::start(&["--demo"], (120, 40), &[]);
+    t.sees("Ashes of Meridian");
+    t.press(&["/", "m", "o", "s", "s"]);
+    t.sees("Library  1");
+    t.press(&[ENTER, ENTER]);
+    t.sees("invented game");
+    t.press(&[ENTER]);
+    t.sees("Install Moss & Machine");
+    t.sees("needs");
+    t.press(&[ENTER]);
+    t.sees("was added to the downloads");
+    t.click("Downloads");
+    t.sees("Installing");
+    t.sees("MB/s");
+    t.sees("Moss & Machine is ready");
+    t.click("Library");
+    t.sees("● Installed");
+    t.click("Moss & Machine");
+    t.sees("▶ Play");
+    t.click("Achievements");
+    t.sees("2 of 4");
+    t.click("Options");
+    t.sees("Wrapper");
+    t.click("Arguments");
+    t.sees("Added to the game's command line");
+    t.press(&["-", "x", ENTER]);
+    t.until("saved option", |s| s.lines().any(|l| l.contains("Arguments") && l.contains("-x")));
+    t.click("Manage");
+    t.click("Uninstall…");
+    t.sees("Cancel");
+    // The safe answer is selected.
+    t.press(&[ENTER]);
+    t.sees("▶ Play");
+    // Ctrl+C always works.
+    t.keys("\x03");
+    t.exits();
+}
+
+#[test]
+fn setup_assistant() {
+    let mut t = Tui::start(&["--demo-setup"], (90, 30), &[]);
+    t.sees("Welcome");
+    t.press(&[ENTER]);
+    t.sees("never sees your password");
+    t.press(&[DOWN, ENTER]);
+    t.sees("login.gog.com");
+    t.press(&["n", "o", ENTER]);
+    t.sees("not the address");
+    t.press(&[ESC]);
+    t.loses("login.gog.com");
+    t.press(&[UP, ENTER]);
+    t.sees("signed in as demo_player");
+    t.press(&[ENTER]);
+    t.sees("are free there");
+    t.press(&[ENTER]);
+    t.sees("missing");
+    t.press(&[ENTER]);
+    t.until("tools", |s| s.contains("Continue") && !s.contains("missing"));
+    t.press(&[ENTER]);
+    t.sees("Ready");
+    t.press(&[ENTER]);
+    t.sees("Library  23");
+}
+
+#[test]
+fn linux_console() {
+    let mut t = Tui::start(&["--demo"], (100, 37), &[("TERM", "linux")]);
+    t.sees("Ashes of Meridian");
+    for _ in 0..5 {
+        t.press(&[DOWN]);
+    }
+    t.press(&[ENTER]);
+    t.sees("Achievements");
+    t.press(&["2"]);
+    t.sees("EUR ");
+    t.press(&["6"]);
+    t.sees("Install folder");
+    let screen = t.screen.lock().unwrap();
+    let raw = String::from_utf8_lossy(&screen.raw);
+    assert!(!raw.contains("\x1b_G"), "no graphics on the console");
+    assert!(!raw.contains("38;2;") && !raw.contains("48;2;"), "only 16 colours");
+    for bad in ['●', '…', '€', '▶', '╭', '’'] {
+        assert!(!raw.contains(bad), "{bad} is not in the console font");
+    }
+}
+
+#[test]
+fn window_sizes_and_signals() {
+    let mut t = Tui::start(&["--demo"], (60, 18), &[]);
+    t.sees("Library");
+    t.press(&[ENTER]);
+    t.sees("Play");
+    for (cols, rows) in [(30, 8), (200, 60), (61, 19)] {
+        t.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).unwrap();
+        t.screen.lock().unwrap().parser.screen_mut().set_size(cells(rows), cells(cols));
+        if cols < 60 {
+            t.sees("60 x 18");
+        } else {
+            t.sees("Play");
+        }
+        t.press(&["6", DOWN, UP, "1", ENTER]);
+    }
+    // SAFETY: the process is our own child and still running.
+    unsafe { libc::kill(t.child.process_id().unwrap() as i32, libc::SIGTERM) };
+    t.exits();
+}
+
+/// Environment of a fresh user that talks to the stand-in server.
+fn fresh_user(home: &Path, base: &str) -> Vec<(String, String)> {
+    let p = |s: &str| home.join(s).display().to_string();
+    for dir in ["run", "home"] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    [
+        ("HOME", p("home")),
+        ("XDG_DATA_HOME", p("data")),
+        ("XDG_CACHE_HOME", p("cache")),
+        ("XDG_RUNTIME_DIR", p("run")),
+        ("GOGTTY_TEST_SERVER", base.to_owned()),
+        // Makes this a desktop session. Nothing connects to it.
+        ("DISPLAY", ":987".into()),
+        ("LANG", "en_US.UTF-8".into()),
+        ("LC_ALL", String::new()),
+    ]
+    .map(|(k, v)| (k.to_owned(), v))
+    .to_vec()
+}
+
+#[test]
+fn whole_life_of_a_game() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = mock::Mock::new();
+    let base = rt.block_on(server.clone().serve(0));
+    let dir = tempfile::tempdir().unwrap();
+    let env = fresh_user(dir.path(), &base);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let start = || Tui::start(&[], (120, 40), &env);
+
+    // First start: sign in with a pasted address, keep the folder, no tools.
+    let mut t = start();
+    t.sees("Welcome");
+    t.press(&[ENTER, DOWN, ENTER]);
+    t.sees("empty page");
+    t.keys("\x1b[200~https://embed.gog.com/on_login_success?origin=client&code=good-code\x1b[201~");
+    t.press(&[ENTER]);
+    t.sees("signed in as");
+    t.press(&[ENTER, ENTER]);
+    t.sees("missing");
+    t.press(&[DOWN, ENTER, ENTER]);
+    t.sees("Mock Quest");
+    t.sees("Mock Racer");
+
+    // A second instance must not disturb the first.
+    let mut second = start();
+    second.sees("already running");
+    assert!(!second.child.wait().unwrap().success());
+
+    // Install and play the Linux game.
+    t.click("Mock Racer");
+    t.sees("↓ Install");
+    t.press(&[ENTER]);
+    t.sees("Install Mock Racer");
+    t.sees("needs");
+    t.press(&[ENTER]);
+    t.sees("Mock Racer is ready");
+    t.sees("▶ Play");
+    t.press(&[ENTER]);
+    t.sees("Mock Racer: running");
+    t.loses("Mock Racer: running");
+    t.sees("s played, last today");
+    t.click("Manage");
+    t.click("Show log");
+    t.sees("mock racer started");
+    t.press(&[ESC]);
+
+    // Install the Windows game, damage it and repair it.
+    t.press(&["1"]);
+    t.click("Mock Quest");
+    t.sees("↓ Install");
+    t.press(&[ENTER]);
+    t.sees("needs");
+    t.press(&[ENTER]);
+    t.sees("Mock Quest is ready");
+    t.press(&[ENTER]);
+    t.sees("Proton is missing");
+    t.press(&[ESC]);
+    let games = dir.path().join("home/Games/gogtty");
+    let quest = std::fs::read_dir(&games)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.join("goggame-1001.info").exists())
+        .expect("installed files");
+    std::fs::write(quest.join("goggame-1001.info"), "damaged").unwrap();
+    t.press(&["m"]);
+    t.click("Verify");
+    t.press(&["4"]);
+    t.sees("Repaired 1 file");
+
+    // A new build appears.
+    server.0.lock().unwrap().build = 1;
+    t.click("Check for updates");
+    t.sees("1 game has an update");
+    t.press(&["1"]);
+    t.click("Mock Quest");
+    t.sees("↑ Update");
+    t.click("↑ Update");
+    t.loses("↑ Update");
+    t.press(&["4"]);
+    t.sees("Updated");
+
+    // The library is there after a restart, also without the server.
+    t.keys("\x03");
+    t.exits();
+    let offline: Vec<(&str, &str)> = env
+        .iter()
+        .map(|(k, v)| (*k, if *k == "GOGTTY_TEST_SERVER" { "http://127.0.0.1:9" } else { *v }))
+        .collect();
+    let mut t = Tui::start(&[], (120, 40), &offline);
+    t.sees("Mock Quest");
+    t.sees("Cannot reach 127.0.0.1");
+    t.click("Mock Racer");
+    t.sees("▶ Play");
+    t.press(&[ENTER]);
+    t.sees("Mock Racer: running");
+    t.loses("Mock Racer: running");
+
+    // Uninstall, keeping files the game wrote.
+    let racer = std::fs::read_dir(&games)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.join("start.sh").exists())
+        .unwrap();
+    std::fs::write(racer.join("save.dat"), "mine").unwrap();
+    t.press(&["m"]);
+    t.click("Uninstall…");
+    t.click("Remove the game");
+    t.sees("Uninstalled");
+    t.sees("Not installed");
+    assert!(!racer.join("start.sh").exists());
+    assert_eq!(std::fs::read_to_string(racer.join("save.dat")).unwrap(), "mine");
+
+    // Signing out removes the token.
+    let token = dir.path().join("data/gogtty/auth.json");
+    assert!(token.exists());
+    t.press(&["6", ENTER]);
+    t.sees("Sign out of GOG?");
+    t.press(&[ENTER]);
+    t.sees("Signed out");
+    assert!(!token.exists());
+    t.press(&[LEFT]);
+    t.keys("\x03");
+    t.exits();
+}

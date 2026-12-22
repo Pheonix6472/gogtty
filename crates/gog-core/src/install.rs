@@ -239,6 +239,25 @@ impl Installer {
         self.db.remove_installed(id)
     }
 
+    /// Delete what a cancelled installation left behind.
+    pub fn discard(&self, task: &Task) -> Result<()> {
+        let id = &task.game_id;
+        if task.action != Action::Install || self.db.installed(id)?.is_some() {
+            return Ok(());
+        }
+        for dir in std::fs::read_dir(&task.library).into_iter().flatten().flatten() {
+            let path = dir.path();
+            if std::fs::read_to_string(path.join(MARKER)).is_ok_and(|m| m == *id) {
+                std::fs::remove_dir_all(&path).at(&path)?;
+            }
+        }
+        let support = self.paths.support(id);
+        if support.exists() {
+            std::fs::remove_dir_all(&support).at(&support)?;
+        }
+        Ok(())
+    }
+
     /// Version waiting on GOG's side, if it differs from the installed one.
     pub async fn check_update(&self, game: &Installed) -> Result<Option<String>> {
         let id = &game.game_id;
