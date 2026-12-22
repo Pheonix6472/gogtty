@@ -21,7 +21,8 @@ use crossterm::event::{
     Event as Input, EventStream,
 };
 use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode, enable_raw_mode,
+    Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode,
+    enable_raw_mode,
 };
 use crossterm::{cursor, execute};
 use futures::StreamExt;
@@ -244,7 +245,10 @@ async fn run(demo: Option<bool>) -> Result<(), String> {
         }
         if std::mem::take(&mut app.terminal.resume) {
             enter().map_err(|e| e.to_string())?;
-            terminal.clear().map_err(|e| e.to_string())?;
+            // `Terminal::clear` would ask for the cursor position, and the
+            // answer can get lost right after a game.
+            execute!(stdout(), Clear(ClearType::All)).map_err(|e| e.to_string())?;
+            terminal = Terminal::new(CrosstermBackend::new(stdout())).map_err(|e| e.to_string())?;
             app.images.clear();
             input = Some(EventStream::new());
             pointer = Pointer::open(&session);

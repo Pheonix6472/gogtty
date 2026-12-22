@@ -684,7 +684,7 @@ impl App {
             ],
             Page::Store => vec![
                 b("", Action::Search),
-                b(&format!("{} ▾", self.store.query.sort.label()), Action::PickStoreSort),
+                b(&format!("{} ▾", self.store_sort()), Action::PickStoreSort),
                 b(
                     if self.store.query.linux_only { "Linux only" } else { "All systems" },
                     Action::StoreLinux,
@@ -693,6 +693,13 @@ impl App {
             Page::Downloads => vec![b("Check for updates", Action::CheckUpdates)],
             Page::Wishlist | Page::Friends => vec![b("Refresh", Action::Refresh)],
             Page::Settings => Vec::new(),
+        }
+    }
+
+    fn store_sort(&self) -> &'static str {
+        match self.store.query.sort {
+            StoreSort::Trending if !self.store.query.search.is_empty() => "Best match",
+            sort => sort.label(),
         }
     }
 

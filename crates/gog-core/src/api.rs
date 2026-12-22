@@ -228,14 +228,15 @@ impl Api {
             ("currencyCode", locale.currency.as_str()),
             ("locale", locale.language.as_str()),
         ];
-        if query.search.trim().is_empty() {
-            params.push(("order", query.sort.order()));
-            if query.sort == StoreSort::Discount {
-                params.push(("discounted", "eq:true"));
-            }
-        } else {
+        let searching = !query.search.trim().is_empty();
+        if searching {
             params.push(("query", search.as_str()));
-            params.push(("order", "desc:score"));
+        }
+        // The default order is useless for a search, best matches come first.
+        let by_match = searching && query.sort == StoreSort::Trending;
+        params.push(("order", if by_match { "desc:score" } else { query.sort.order() }));
+        if query.sort == StoreSort::Discount {
+            params.push(("discounted", "eq:true"));
         }
         if query.linux_only {
             params.push(("systems", "in:linux"));

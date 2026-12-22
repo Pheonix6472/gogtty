@@ -23,6 +23,11 @@ use gog_run::session::Session;
 use gog_run::setup::{Context, Proton};
 use gog_run::{gamescope, task};
 
+/// A new prefix for every run.
+fn id() -> String {
+    std::process::id().to_string()
+}
+
 async fn fetch(api: &Api, dep: &v2::Redist, root: PathBuf) {
     let target = Manifest {
         game_id: dep.id.clone(),
@@ -60,6 +65,7 @@ async fn fetch(api: &Api, dep: &v2::Redist, root: PathBuf) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "network, Proton"]
 async fn windows_program() {
+    let id = id();
     let root = PathBuf::from(std::env::var("GOGTTY_TEST_DIR").expect("GOGTTY_TEST_DIR"));
     let paths = Paths::under(&root).unwrap();
     let api = Api::new(&paths, Endpoints::default()).unwrap();
@@ -90,10 +96,10 @@ async fn windows_program() {
         "isPrimary": true, "type": "FileTask", "name": "DOSBox", "path": exe,
         "arguments": r#"-noconsole -c "echo ok > c:\out.txt" -c exit"#
     }]});
-    std::fs::write(dir.join("goggame-77.info"), info.to_string()).unwrap();
+    std::fs::write(dir.join(format!("goggame-{id}.info")), info.to_string()).unwrap();
 
     let game = Installed {
-        game_id: "77".into(),
+        game_id: id.clone(),
         title: "DOSBox".into(),
         platform: Platform::Windows,
         path: dir,
@@ -105,17 +111,20 @@ async fn windows_program() {
         update_available: None,
     };
     let manifest: Manifest = serde_json::from_value(serde_json::json!({
-        "game_id": "77", "platform": "windows", "generation": 2, "build_id": "1", "version": "1",
+        "game_id": id, "platform": "windows", "generation": 2, "build_id": "1", "version": "1",
         "language": "en-US", "install_dir": "dosbox", "products": [],
         "dependencies": ["MSVC2017_x64"], "script_interpreter": false, "support_commands": [],
         "client_id": null, "client_secret": null, "v1_timestamp": null, "entries": [], "dirs": []
     }))
     .unwrap();
 
-    let prefix = paths.prefix("77");
-    std::fs::create_dir_all(&prefix).unwrap();
+    let prefix = paths.prefix(&id);
+    // Cloud saves arrive before Proton has created the prefix.
+    let save = prefix.join("drive_c/users/steamuser/Documents/My Game/save.dat");
+    std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+    std::fs::write(&save, "early").unwrap();
     let proton =
-        Proton::new(tools.program(Tool::Umu).unwrap(), &tools.dir(Tool::Proton), &prefix, "77");
+        Proton::new(tools.program(Tool::Umu).unwrap(), &tools.dir(Tool::Proton), &prefix, &id);
     let service = tools.dummy_service();
     let context = Context {
         game: &game,
@@ -144,7 +153,7 @@ async fn windows_program() {
     let plan = Plan {
         setup: steps,
         main: game_step(&task, Platform::Windows, &GameOptions::default(), Some(&proton)).unwrap(),
-        log: Some(paths.game_log("77")),
+        log: Some(paths.game_log(&id)),
         ..Plan::default()
     };
     let done = runner.run(plan).await.unwrap();
@@ -152,6 +161,7 @@ async fn windows_program() {
     assert_eq!(done.code, Some(0));
     assert!(done.played.as_secs() < 60);
     assert_eq!(context.steps().len(), 0, "setup runs once");
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), "early");
     let system = prefix.join("drive_c/windows/system32");
     assert!(system.join("vcruntime140.dll").exists());
     assert!(

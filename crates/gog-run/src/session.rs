@@ -14,6 +14,11 @@ pub enum Session {
 
 impl Session {
     pub fn detect() -> Self {
+        // Lets tests walk through the console path in a pseudo-terminal.
+        #[cfg(debug_assertions)]
+        if let Ok(tty) = std::env::var("GOGTTY_TEST_CONSOLE") {
+            return Self::Tty(tty);
+        }
         let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
         let tty = std::fs::read_link("/proc/self/fd/0").ok();
         Self::from_facts(set("WAYLAND_DISPLAY") || set("DISPLAY"), tty.as_deref())

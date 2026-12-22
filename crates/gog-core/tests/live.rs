@@ -43,6 +43,11 @@ async fn store() {
     Api::checkout_url(&hit.slug).unwrap();
     println!("{hit:#?}");
 
+    let sale = StoreQuery { sort: StoreSort::Discount, ..q };
+    let page = api.catalog(&sale, &germany()).await.unwrap();
+    assert!(!page.items.is_empty());
+    assert!(page.items.iter().all(|i| i.price.as_ref().is_some_and(|p| p.discount > 0)));
+
     let linux = StoreQuery { linux_only: true, ..StoreQuery::default() };
     let page = api.catalog(&linux, &germany()).await.unwrap();
     assert!(page.items.iter().all(|i| i.systems.iter().any(|s| s == "linux")));

@@ -447,3 +447,65 @@ fn whole_life_of_a_game() {
     t.keys("\x03");
     t.exits();
 }
+
+/// The console path with a stand-in for gamescope: the UI lets go of the
+/// terminal, the game runs, the UI comes back.
+#[test]
+fn console_round_trip() {
+    use std::os::unix::fs::PermissionsExt;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let base = rt.block_on(mock::Mock::new().serve(0));
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let log = dir.path().join("gamescope.args");
+    let script = format!(
+        "#!/bin/sh\necho \"$@\" > {}\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+        log.display()
+    );
+    std::fs::write(bin.join("gamescope"), script).unwrap();
+    std::fs::set_permissions(bin.join("gamescope"), PermissionsExt::from_mode(0o755)).unwrap();
+
+    let mut env = fresh_user(dir.path(), &base);
+    env.retain(|(k, _)| k != "DISPLAY");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    for (k, v) in [
+        ("PATH", path.as_str()),
+        ("TERM", "linux"),
+        ("GOGTTY_TEST_CONSOLE", "tty99"),
+        ("MOCK_GAME", "sleep 2"),
+    ] {
+        env.push((k.into(), v.into()));
+    }
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut t = Tui::start(&[], (120, 40), &env);
+    t.sees("Welcome");
+    t.press(&[ENTER, DOWN, ENTER]);
+    t.sees("empty page");
+    t.keys("https://embed.gog.com/on_login_success?origin=client&code=good-code");
+    t.press(&[ENTER]);
+    t.sees("signed in as");
+    t.press(&[ENTER, ENTER, DOWN, ENTER, ENTER]);
+    t.sees("Console tty99");
+    t.click("Mock Racer");
+    t.sees("Install");
+    t.press(&[ENTER]);
+    t.sees("needs");
+    t.press(&[ENTER]);
+    t.sees("Mock Racer is ready");
+    let on_alternate = |t: &Tui| t.screen.lock().unwrap().parser.screen().alternate_screen();
+    assert!(on_alternate(&t));
+    t.press(&[ENTER]);
+    t.until("terminal released", |_| !on_alternate(&t));
+    // Keys typed into the game must not reach the UI.
+    t.press(&["q", "4"]);
+    t.until("terminal taken back", |_| on_alternate(&t));
+    t.sees("s played, last today");
+    assert!(!t.text().contains("Quit gogtty?"));
+    let args = std::fs::read_to_string(log).unwrap();
+    assert!(args.starts_with("--backend drm"), "{args}");
+    t.press(&[ESC]);
+    t.sees("Library  2");
+    t.keys("\x03");
+    t.exits();
+}
