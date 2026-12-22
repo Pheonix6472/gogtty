@@ -1,0 +1,103 @@
+# gogtty: plan
+
+gogtty (working title) is an unofficial GOG client that lives in the terminal.
+It is not affiliated with or endorsed by GOG sp. z o.o.
+
+## 1. System this was planned on (inspected 2026-12-22)
+
+| Item | Found |
+|---|---|
+| Distro | Arch Linux (Ryoku desktop), kernel 7.3.9-arch1-1 |
+| GPU | NVIDIA RTX 5070 (driver 620.85.02) as `card1`, AMD Raphael iGPU as `card0` |
+| Displays | `DP-1` 2560x1440 and `HDMI-A-1` 1080p, both on the NVIDIA card |
+| Session | niri (Wayland) on tty2 through logind, seat0 |
+| Terminal | kitty |
+| gamescope | 3.17.2, linked against libseat (logind backend, `seatd` is not running) |
+| WebKit | webkit2gtk-4.1 2.54.5 |
+| Rust | 1.100 |
+| Not installed | Wine, umu-launcher, comet, any other browser |
+| Permissions | the user is already in `input` and `video` |
+
+Consequences:
+
+- No package has to be installed with sudo. umu-launcher (zipapp), GE-Proton and
+  comet are downloaded into the user's data directory and checked against the
+  SHA-256 digests published by the GitHub releases API.
+- With two GPUs, gogtty has to tell gamescope which one drives the monitor.
+  It reads `/sys/class/drm` for this and passes `--prefer-vk-device` and `-O`.
+
+## 2. Architecture
+
+```
+gogtty (gog-tui)      UI, input, entry point
+  |-- gog-core        auth, API, manifests, downloads, cloud saves, SQLite
+  `-- gog-run         session detection, gamescope, Proton, comet, kiosk browser
+        `-- gogtty-browser   separate GTK/WebKit process, only alive while shown
+```
+
+- The UI never blocks. It sends `Request`s to a backend task and gets `Event`s
+  back. `--demo` swaps in a backend with invented games.
+- The UI redraws on events only. There is no frame loop while idle.
+- GTK/WebKit is linked into `gogtty-browser` only, never into the TUI.
+
+### On a TTY
+
+```
+gogtty (leaves raw mode, waits)
+  `-- gamescope --backend drm
+        `-- gogtty session        inner supervisor
+              |-- grabs Alt+F4 on gamescope's Xwayland
+              `-- umu-run / start.sh / gogtty-browser
+```
+
+The supervisor is a child subreaper. It asks the focused window to close on the
+first Alt+F4 and ends the process tree if that does not help. An evdev watcher
+covers games that grab the keyboard, provided the user may read `/dev/input`.
+
+### Login and purchase
+
+`gogtty-browser` shows the real pages from gog.com. It injects no scripts and
+does not look at page content. For login it waits for the redirect to
+`embed.gog.com/on_login_success` and hands the one-time OAuth code to gogtty.
+A bar shows the current host so the user can see where they are typing.
+After a checkout window closes, gogtty refreshes the library.
+
+### Downloads
+
+| Source | Used for | Method |
+|---|---|---|
+| Content system v2 | Windows builds | zlib chunks, MD5 per chunk |
+| Content system v1 | old Windows builds | ranges of `main.bin`, MD5 per file |
+| Linux installers | native games | ranges of the ZIP inside the installer, CRC32 |
+
+A file is assembled as `<name>.gogpart` and renamed when complete. A restart
+rehashes the part file and only fetches what is missing. Updates copy unchanged
+chunks out of the old file. xdelta patches are not implemented; the chunk path
+covers the same updates with more traffic.
+
+## 3. Phases
+
+1. Inspect system, plan
+2. Workspace, complete TUI on demo data
+3. Login and library
+4. Download, verify, update, uninstall
+5. Launching (native, Proton), gamescope, Alt+F4
+6. Cloud saves, achievements
+7. Store, search, wishlist, purchase
+8. Polish, errors, README, install script
+
+## 4. How it is tested
+
+- Unit tests for parsers and decisions (manifests, diffs, sync rules, commands).
+- Integration tests against a local mock of GOG's endpoints.
+- Live tests against GOG endpoints that need no account: catalogue, product
+  data, manifests, and the redistributables CDN with real chunk downloads.
+- The TUI is driven in a pseudo-terminal and its screen is read back.
+- Anything that needs an account, a real TTY or a purchase goes to
+  `docs/TODO_FOR_ME.md`. Orders are never placed.
+
+## 5. Known limits
+
+- GOG has no public API contract. Endpoints can change at any time.
+- The Linux console cannot show images. gogtty draws text cards there.
+- Friends are read-only: the list comes from GOG, chat is not implemented.

@@ -1,0 +1,9 @@
+/target
+*.log
+auth.json
+*.db
+*.db-*
+.env
+.idea/
+.zed/
+.claude/
