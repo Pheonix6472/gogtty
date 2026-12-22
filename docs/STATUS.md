@@ -1,17 +1,18 @@
 # Status
 
-Last update: 2026-12-22. All eight phases are implemented. What still needs an
-account or a real console is listed in `TODO_FOR_ME.md`.
+Last update: 2026-12-22. All eight phases are implemented. The maintainer uses
+gogtty with a real account, on a desktop and on a console, and reports that it
+works. The lists below are about the tests made during development.
 
 | Phase | State |
 |---|---|
 | 1 Plan | done |
 | 2 Workspace and TUI | done |
-| 3 Login and library | done, real login not tested |
-| 4 Download, verify, update, uninstall | done, real owned game not tested |
-| 5 Launching | done, real console not tested |
-| 6 Cloud saves and achievements | done, only tested with a stand-in server |
-| 7 Store, wishlist, purchase | done, real purchase never tested |
+| 3 Login and library | done |
+| 4 Download, verify, update, uninstall | done |
+| 5 Launching | done |
+| 6 Cloud saves and achievements | done |
+| 7 Store, wishlist, purchase | done |
 | 8 Polish, README, install script | done |
 
 ## Tested against the real thing
@@ -48,7 +49,7 @@ account or a real console is listed in `TODO_FOR_ME.md`.
 - Super+Q on a private Xwayland: normal window, frozen window, program without a
   window. Key presses were simulated
 
-## Not tested
+## Not covered by these tests
 
 - Real login, library, friends, achievements, cloud saves
 - Opening the login page from the TUI. The browser and the hand-over were

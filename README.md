@@ -1,60 +1,121 @@
+<div align="center">
+
+<img src="assets/gogtty.svg" width="96" alt="">
+
 # gogtty
 
-An unofficial GOG client for the terminal. Install, update and play your GOG
-games from a full-screen text interface, on any desktop or on a bare Linux
-console without one.
+**Your GOG library in the terminal, on any desktop or on a bare Linux console.**
 
-gogtty is not affiliated with or endorsed by GOG sp. z o.o.
+[Install](#install) · [Use](#use) · [Your data](#your-data) · [Troubleshooting](#troubleshooting) · [Development](#development)
 
-![Library](docs/images/library.png)
-![Game page](docs/images/game.png)
+![The library with covers](docs/images/library.png)
 
-The pictures show the demo mode with invented games.
+</div>
+
+gogtty is an **unofficial** GOG client with a full-screen text interface. It
+installs, updates and starts your games, shows the store and keeps track of your
+wishlist. It needs no display manager and no desktop: on a console, every game
+gets its own [gamescope](https://github.com/ValveSoftware/gamescope), and when
+the game ends you are back in gogtty.
+
+It is not affiliated with or endorsed by GOG sp. z o.o. All pictures here show
+the demo mode with invented games.
 
 ## Features
 
-- Library as grid or list with covers, search, filters and playtime
-- Downloads that can be paused and survive a restart, updates that only fetch
-  what changed, verify and repair, uninstall that keeps your own files
-- Native Linux games and Windows games through GE-Proton and umu-launcher
+**Play**
+
+- Native Linux games, and Windows games through GE-Proton and umu-launcher
+- Frame rate limit, resolution and mouse speed for every game. The default is
+  the maximum of your monitor
 - Cloud saves for Windows versions, with backups and a question on conflicts
 - Achievements through [comet](https://github.com/imLinguin/comet)
-- Store with search, prices, wishlist and GOG's real checkout page
-- Time to beat on every game page: main story, with sides, 100%
-- Links in descriptions open the linked game, or the page in a window
-- Frame rate limit, resolution and mouse speed for every game
-- Keyboard and mouse everywhere, covers through the Kitty graphics protocol
-- On a console, every game gets its own gamescope. When it ends you are back
-  in gogtty. While idle, only gogtty runs and uses no CPU time
 
-`docs/STATUS.md` says what has been tested so far and how.
+**Manage**
+
+- Library as grid or list with search, filters, sorting and playtime
+- Downloads that can be paused and survive a restart
+- Updates that only fetch what changed, verify and repair
+- Uninstall that keeps your own files
+
+**Discover**
+
+- Store with search, prices, wishlist and GOG's own checkout page
+- Time to beat: main story, with sides, 100%
+- Links in descriptions open the linked game or page
+
+**Feel at home in the terminal**
+
+- Keyboard and mouse everywhere
+- Real covers in terminals with the Kitty graphics protocol and on the console,
+  coloured blocks everywhere else
+- Sign in on this computer, or with a phone and a QR code
+- While idle, only gogtty runs and uses no CPU time
+
+## Pictures
+
+| | |
+|---|---|
+| ![Game page](docs/images/game.png) Game page | ![Options](docs/images/options.png) Options of a game |
+| ![Store](docs/images/store.png) Store | ![Downloads](docs/images/downloads.png) Downloads |
+| ![Settings](docs/images/settings.png) Settings | ![Blocks](docs/images/console.png) 16 colours, without graphics support |
 
 ## Install
 
-Needed: x86_64 Linux, Rust 1.92 or newer, GTK 3 and WebKitGTK 4.1. gamescope is
-needed for games on a console. On Arch Linux:
+| Needed | For |
+|---|---|
+| Linux on x86_64 | everything |
+| Rust 1.92 or newer, pkgconf | building |
+| GTK 3, WebKitGTK 4.1 | GOG's sign-in and checkout pages |
+| gamescope | games on a console, optional on a desktop |
+| MangoHud | optional, exact frame limit for native games |
 
-    sudo pacman -S --needed rust pkgconf gtk3 webkit2gtk-4.1 gamescope
+On Arch Linux:
+
+```sh
+sudo pacman -S --needed git rust pkgconf gtk3 webkit2gtk-4.1 gamescope mangohud
+```
 
 Then, as your normal user:
 
-    ./install.sh
+```sh
+git clone https://github.com/Pheonix6472/gogtty.git
+cd gogtty
+./install.sh
+```
 
-This builds gogtty and puts it into `~/.local`. `./install.sh --uninstall`
-removes it again. Your games and settings stay.
+This builds gogtty and puts it into `~/.local`. To update, run `git pull` and
+`./install.sh` again. `./install.sh --uninstall` removes the program. Your games
+and settings stay.
+
+Only Arch Linux has been tested. Other distributions should work if they have
+the packages above.
 
 ## Use
 
-    gogtty
+```sh
+gogtty          # start
+gogtty --demo   # look around without network and account
+```
 
-The assistant helps with the first steps. Everything is reachable with the
-arrow keys, Enter and Esc. Press `?` for all keys. `gogtty --demo` shows the
-interface without network and account.
+An assistant helps with the first steps: sign in, choose a folder, download the
+tools for Windows games (about 600 MB).
 
-In a game or a GOG page, Super+Q closes the window and returns to gogtty. This
-works in gamescope, which means always on a console. On a desktop, your window
-manager's own shortcut applies. Alt+F4 is not used, because the Linux console
-switches to tty4 with it.
+| Key | Action |
+|---|---|
+| Arrow keys | move around, also into the sidebar |
+| Enter / Esc | open / back |
+| `/` | search |
+| `1` to `6`, Tab | switch the page |
+| `m` or right click | menu of the selected game |
+| `r` | reload |
+| `?` | all keys |
+| `q` | quit |
+| **Super+Q** | close a game or a GOG page, press again to force it |
+
+Super+Q works in gamescope, which means always on a console. On a desktop, your
+window manager's own shortcut applies. Alt+F4 is not used, because the Linux
+console switches to tty4 with it.
 
 ### On a console
 
@@ -103,6 +164,21 @@ under Options.
 | `~/.local/share/gogtty` | database, login, Proton, prefixes, save backups |
 | `~/.cache/gogtty` | covers and logs |
 
+## Troubleshooting
+
+- **The sign-in window stays white or hangs:** choose "Use a browser on another
+  device" instead.
+- **The phone cannot open the page:** phone and computer have to be in the same
+  network. A VPN or a firewall can block the connection. F2 shows a way without
+  the page.
+- **The screen stays black on a console:** press Super+Q twice, or change to
+  another console and run `pkill gamescope`. Settings > Screen lets you choose
+  another monitor.
+- **Broken covers on a console:** turn off Settings > Pictures.
+- **A game does not start:** its log is in the menu of the game (`m`). All logs
+  are in `~/.cache/gogtty`. Look through them for personal data before you post
+  them in an issue.
+
 ## Limits
 
 - GOG has no official API for clients. Things can break when GOG changes them.
@@ -112,13 +188,35 @@ under Options.
 
 ## Development
 
-    cargo test --workspace                                  # with a stand-in GOG server
-    cargo test -p gog-core --test live -- --ignored         # real GOG, no account
-    GOGTTY_TEST_DIR=/some/dir \
-      cargo test -p gog-run --test live -- --ignored        # real Proton, 600 MB
+```sh
+cargo test --workspace                                  # with a stand-in GOG server
+cargo clippy --workspace --all-targets --features gog-run/browser -- -D warnings
+cargo test -p gog-core --test live -- --ignored         # real GOG, no account
+GOGTTY_TEST_DIR=/some/dir \
+  cargo test -p gog-run --test live -- --ignored        # real Proton, 600 MB
+```
 
-`docs/PLAN.md` describes the architecture, `docs/CREDITS.md` which parts are
-derived from other projects.
+| Crate | Content |
+|---|---|
+| `gog-core` | sign-in, API, downloads, cloud saves, database |
+| `gog-run` | gamescope, Proton, comet, browser window |
+| `gog-tui` | interface and entry point |
+
+- [docs/PLAN.md](docs/PLAN.md): architecture
+- [docs/STATUS.md](docs/STATUS.md): what has been tested and how
+- [docs/CREDITS.md](docs/CREDITS.md): which parts are derived from other projects
+
+Most of the code was written with Claude Code.
+
+## Thanks
+
+To the people behind [heroic-gogdl and Heroic](https://github.com/Heroic-Games-Launcher),
+[comet](https://github.com/imLinguin/comet),
+[lgogdownloader](https://github.com/Sude-/lgogdownloader),
+[wyvern](https://github.com/nicohman/wyvern),
+[gogapidocs](https://github.com/Yepoleb/gogapidocs),
+[umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) and
+[GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom).
 
 ## Licence
 

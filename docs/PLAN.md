@@ -3,20 +3,10 @@
 gogtty (working title) is an unofficial GOG client that lives in the terminal.
 It is not affiliated with or endorsed by GOG sp. z o.o.
 
-## 1. System this was planned on (inspected 2026-12-22)
+## 1. Starting point
 
-| Item | Found |
-|---|---|
-| Distro | Arch Linux (Ryoku desktop), kernel 7.3.9-arch1-1 |
-| GPU | NVIDIA RTX 5070 (driver 620.85.02) as `card1`, AMD Raphael iGPU as `card0` |
-| Displays | `DP-1` 2560x1440 and `HDMI-A-1` 1080p, both on the NVIDIA card |
-| Session | niri (Wayland) on tty2 through logind, seat0 |
-| Terminal | kitty |
-| gamescope | 3.17.2, linked against libseat (logind backend, `seatd` is not running) |
-| WebKit | webkit2gtk-4.1 2.54.5 |
-| Rust | 1.100 |
-| Not installed | Wine, umu-launcher, comet, any other browser |
-| Permissions | the user is already in `input` and `video` |
+Planned on Arch Linux with an NVIDIA card next to an integrated AMD GPU, two
+monitors, a Wayland session and gamescope with the logind backend.
 
 Consequences:
 
@@ -93,11 +83,12 @@ covers the same updates with more traffic.
 - Live tests against GOG endpoints that need no account: catalogue, product
   data, manifests, and the redistributables CDN with real chunk downloads.
 - The TUI is driven in a pseudo-terminal and its screen is read back.
-- Anything that needs an account, a real TTY or a purchase goes to
-  `docs/TODO_FOR_ME.md`. Orders are never placed.
+- Anything that needs an account or a real TTY is tried by hand. Automated tests
+  never place orders.
 
 ## 5. Known limits
 
 - GOG has no public API contract. Endpoints can change at any time.
-- The Linux console cannot show images. gogtty draws text cards there.
+- The Linux console has no image protocol. gogtty draws covers into the
+  framebuffer, or imitates them with blocks.
 - Friends are read-only: the list comes from GOG, chat is not implemented.
