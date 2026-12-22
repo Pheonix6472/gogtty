@@ -12,13 +12,14 @@ use gog_core::error::IoContext;
 use gog_core::images::ImageCache;
 use gog_core::install::Installer;
 use gog_core::manifest::{self, Manifest};
-use gog_core::models::{Installed, Platform, User};
+use gog_core::models::{Installed, Platform, TimeToBeat, User};
 use gog_core::paths::Paths;
 use gog_core::saves::{self, Direction, Report};
 use gog_core::{Error, Result, util};
 use gog_run::browser::{self, Purpose};
 use gog_run::comet;
-use gog_run::launch::{Finished, GameOptions, Runner, game_step};
+use gog_run::display;
+use gog_run::launch::{Finished, GameOptions, Runner, game_step, limit_frames};
 use gog_run::plan::Plan;
 use gog_run::runtimes::{Runtimes, Tool, ToolProgress};
 use gog_run::session::{Session, which};
@@ -207,26 +208,39 @@ impl Live {
             Request::Checkout(slug) => {
                 self.check("Checkout", self.checkout(&slug).await);
             }
+            Request::OpenLink(url) => self.check("Link", self.open_link(&url).await),
             Request::Details(id) => {
+                let known = self.known_times(&id);
+                if let Some((times, _)) = &known {
+                    self.send(Event::Times(id.clone(), Ok(times.clone())));
+                }
                 let d = text(i.api.details(&id, &self.locale()).await);
-                self.send(Event::Details(id, Box::new(d)));
+                let slug = d.as_ref().map(|d| d.slug.clone()).map_err(Clone::clone);
+                self.send(Event::Details(id.clone(), Box::new(d)));
+                if known.is_none_or(|(_, old)| old) {
+                    let times = match slug {
+                        Ok(slug) => text(self.times(&id, &slug).await),
+                        Err(e) => Err(e),
+                    };
+                    self.send(Event::Times(id, times));
+                }
             }
             Request::Achievements(id) => {
                 let list = text(self.achievements(&id).await);
                 self.send(Event::Achievements(id, list));
             }
             Request::Friends => self.send(Event::Friends(text(i.api.friends().await))),
-            Request::Image { key, width, height, picker } => {
+            Request::Image { key, width, height, canvas } => {
                 let _slot = i.image_slots.acquire().await;
                 let data = self.image(&key).await;
                 if let Err(e) = &data {
                     tracing::debug!("image {key:?}: {e}");
                 }
-                let protocol = match data {
-                    Ok(Some(data)) => art::encode(*picker, data, width, height).await,
+                let picture = match data {
+                    Ok(Some(data)) => art::encode(*canvas, data, width, height).await,
                     _ => None,
                 };
-                self.send(Event::Image(key, width, height, protocol.map(Box::new)));
+                self.send(Event::Image(key, width, height, picture));
             }
             Request::InstallInfo { game, platform, language, library } => {
                 let info = text(self.install_info(&game, platform, &language, library).await);
@@ -397,9 +411,38 @@ impl Live {
         Ok(())
     }
 
+    /// Playing times from the last month, and whether they are getting old.
+    fn known_times(&self, id: &str) -> Option<(TimeToBeat, bool)> {
+        let (at, times): (i64, TimeToBeat) = self.0.db.get(&format!("times/{id}")).ok()??;
+        Some((times, util::now() - at > 30 * 86400))
+    }
+
+    async fn times(&self, id: &str, slug: &str) -> Result<TimeToBeat> {
+        let page = if slug.is_empty() { None } else { self.0.api.store_page(slug).await? };
+        // Games that left the store lead to other pages.
+        let times = page.filter(|(found, _)| found == id).map(|p| p.1).unwrap_or_default();
+        self.0.db.set(&format!("times/{id}"), &(util::now(), &times))?;
+        Ok(times)
+    }
+
+    /// Games open inside gogtty, everything else in the browser window.
+    async fn open_link(&self, url: &str) -> Result<()> {
+        if let Some(slug) = util::game_slug(url) {
+            self.toast(Level::Info, "Opening the game page");
+            if let Some((id, _)) = self.0.api.store_page(&slug).await?
+                && let Some(item) = self.0.api.products(&[id], &self.locale()).await?.pop()
+            {
+                self.send(Event::Open(Box::new(item)));
+                return Ok(());
+            }
+        }
+        self.window(url, Purpose::Page, "Web page").await?;
+        Ok(())
+    }
+
     // Windows and games ------------------------------------------------------
 
-    fn runner(&self, use_gamescope: bool, mangoapp: bool) -> Result<Runner<'_>> {
+    fn runner(&self, use_gamescope: bool) -> Result<Runner<'_>> {
         let s = self.settings();
         let extra = shell_split(&s.gamescope_args)?;
         Ok(Runner {
@@ -410,8 +453,9 @@ impl Live {
                 output: s.output,
                 refresh: s.refresh,
                 adaptive_sync: s.adaptive_sync,
-                mangoapp,
+                mouse: s.mouse_ui,
                 extra,
+                ..gamescope::Options::default()
             },
             use_gamescope,
         })
@@ -433,7 +477,7 @@ impl Live {
 
     async fn window(&self, url: &str, purpose: Purpose, label: &str) -> Result<Option<String>> {
         let _screen = self.0.screen.try_lock().map_err(|_| busy())?;
-        let runner = self.runner(false, false)?;
+        let runner = self.runner(false)?;
         self.send(Event::Activity(Some(label.into())));
         let result = self.on_screen(browser::show(&runner, url, purpose)).await;
         self.send(Event::Activity(None));
@@ -522,15 +566,38 @@ impl Live {
             .steps();
         }
 
-        let use_gamescope = options.gamescope.unwrap_or(settings.desktop_gamescope);
-        let in_gamescope = use_gamescope || i.session.is_tty();
+        let console = i.session.is_tty();
+        let mouse = options.mouse.unwrap_or(settings.mouse_games);
+        // Only gamescope can scale a game and change the mouse for it.
+        let use_gamescope = options.resolution.is_some()
+            || mouse != 100
+            || options.gamescope.unwrap_or(settings.desktop_gamescope);
+        let in_gamescope = use_gamescope || console;
+        let wanted = if console { settings.output.as_str() } else { "" };
+        let monitor = display::choose(&display::outputs(), wanted);
+        let fps = options
+            .fps
+            .unwrap_or_else(|| monitor.map_or(0, |m| m.limit(console, settings.refresh)));
+        let hud = which("mangohud").is_some();
+        let limited = fps == 0 || limit_frames(&mut plan.main, game.platform, fps, hud);
         if options.mangohud && !in_gamescope {
             if which("mangohud").is_none() {
                 return Err(Error::other("MangoHud is not installed"));
             }
-            plan.main.argv.insert(0, "mangohud".into());
+            if game.platform == Platform::Linux && fps > 0 {
+                // Already there for the limit, it only has to become visible.
+                if let Some(config) = plan.main.env.get_mut("MANGOHUD_CONFIG") {
+                    *config = config.replace("no_display,", "");
+                }
+            } else {
+                plan.main.argv.insert(0, "mangohud".into());
+            }
         }
-        let runner = self.runner(use_gamescope, options.mangohud)?;
+        let mut runner = self.runner(use_gamescope)?;
+        runner.gamescope.mangoapp = options.mangohud;
+        runner.gamescope.resolution = options.resolution;
+        runner.gamescope.mouse = mouse;
+        runner.gamescope.framerate = if limited { 0 } else { fps };
 
         let mut helper = None;
         if galaxy

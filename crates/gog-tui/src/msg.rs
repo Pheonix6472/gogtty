@@ -4,15 +4,15 @@ use gog_core::api::StoreQuery;
 use gog_core::db::Playtime;
 use gog_core::install::Task;
 use gog_core::models::{
-    Achievement, Friend, Game, GameDetails, Installed, Platform, StoreItem, StorePage, User,
+    Achievement, Friend, Game, GameDetails, Installed, Platform, StoreItem, StorePage, TimeToBeat,
+    User,
 };
 use gog_core::saves::Direction;
 use gog_run::launch::GameOptions;
 use gog_run::runtimes::Tool;
-use ratatui_image::picker::Picker;
-use ratatui_image::protocol::Protocol;
 use tokio::sync::oneshot;
 
+use crate::art::{Canvas, Picture};
 use crate::settings::Settings;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -43,6 +43,8 @@ pub enum Request {
     Wishlist,
     SetWishlisted(String, bool),
     Checkout(String),
+    /// Follow a link from a description.
+    OpenLink(String),
     Details(String),
     Achievements(String),
     Friends,
@@ -50,7 +52,7 @@ pub enum Request {
         key: ImageKey,
         width: u16,
         height: u16,
-        picker: Box<Picker>,
+        canvas: Box<Canvas>,
     },
     InstallInfo {
         game: String,
@@ -135,9 +137,13 @@ pub enum Event {
     Store(StoreQuery, Answer<StorePage>),
     Wishlist(Answer<Vec<StoreItem>>),
     Details(String, Box<Answer<GameDetails>>),
+    /// How long others needed to finish the game.
+    Times(String, Answer<TimeToBeat>),
+    /// Show the page of a product.
+    Open(Box<StoreItem>),
     Achievements(String, Answer<Vec<Achievement>>),
     Friends(Answer<Vec<Friend>>),
-    Image(ImageKey, u16, u16, Option<Box<Protocol>>),
+    Image(ImageKey, u16, u16, Option<Picture>),
     InstallInfo(String, Platform, String, Answer<InstallInfo>),
     Downloads(Vec<Download>),
     PlayTasks(String, Vec<String>),

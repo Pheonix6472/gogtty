@@ -68,7 +68,7 @@ pub struct GameDetails {
     pub id: String,
     pub title: String,
     pub slug: String,
-    pub description: String,
+    pub description: crate::util::RichText,
     pub developers: String,
     pub publisher: String,
     pub release_date: String,
@@ -81,6 +81,15 @@ pub struct GameDetails {
     pub screenshots: Vec<String>,
     pub price: Option<Price>,
     pub rating: Option<f32>,
+}
+
+/// Hours other players needed, as shown on the store page.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TimeToBeat {
+    pub main: Option<f32>,
+    pub with_sides: Option<f32>,
+    /// Everything done, the 100% run.
+    pub complete: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

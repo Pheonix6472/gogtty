@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gtk::gdk;
 use gtk::prelude::*;
 use webkit2gtk::{
-    CookieManagerExt, CookiePersistentStorage, HardwareAccelerationPolicy,
+    CookieManagerExt, CookiePersistentStorage, HardwareAccelerationPolicy, LoadEvent,
     NavigationPolicyDecision, NavigationPolicyDecisionExt, PermissionRequestExt, PolicyDecisionExt,
     PolicyDecisionType, Settings, SettingsExt, TLSErrorsPolicy, URIRequestExt, WebContext,
     WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
@@ -20,22 +20,26 @@ use webkit2gtk::{
 struct Args {
     data: PathBuf,
     login: Option<PathBuf>,
+    /// Page to open as soon as the first one arrives on www.gog.com.
+    then: Option<String>,
     url: String,
 }
 
 fn parse_args() -> Option<Args> {
-    let (mut data, mut login, mut url) = (None, None, None);
+    let (mut data, mut login, mut then, mut url) = (None, None, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data" => data = Some(args.next()?.into()),
             "--login" => login = Some(args.next()?.into()),
+            "--then" => then = Some(args.next()?),
             _ => url = Some(arg),
         }
     }
     let url: String = url?;
-    url.starts_with("https://").then_some(())?;
-    Some(Args { data: data?, login, url })
+    let secure = |u: &String| u.starts_with("https://");
+    (secure(&url) && then.as_ref().is_none_or(secure)).then_some(())?;
+    Some(Args { data: data?, login, then, url })
 }
 
 /// Host to display, for secure addresses only.
@@ -56,9 +60,19 @@ struct Ui {
     pages: gtk::Stack,
     address: gtk::Label,
     login: Option<PathBuf>,
+    then: Rc<RefCell<Option<String>>>,
 }
 
 impl Ui {
+    /// Continue with the page that waits for the sign-in, if there is one.
+    fn go_on(&self, view: &WebView) -> bool {
+        let next = self.then.borrow_mut().take();
+        if let Some(url) = &next {
+            view.load_uri(url);
+        }
+        next.is_some()
+    }
+
     fn view(&self) -> Option<WebView> {
         self.pages.visible_child()?.downcast().ok()
     }
@@ -99,7 +113,19 @@ impl Ui {
             Some(popup.upcast())
         });
         let ui = self.clone();
-        view.connect_close(move |_| ui.close_page());
+        view.connect_close(move |v| {
+            if !ui.go_on(v) {
+                ui.close_page();
+            }
+        });
+        // The website sets its cookies on the page the sign-in returns to.
+        let ui = self.clone();
+        view.connect_load_changed(move |v, event| {
+            let uri = v.uri().unwrap_or_default();
+            if event == LoadEvent::Finished && host(&uri) == Some("www.gog.com") {
+                ui.go_on(v);
+            }
+        });
         self.pages.add(view);
         view.show();
     }
@@ -154,7 +180,7 @@ fn apply(s: &Settings) {
 
 fn main() {
     let Some(args) = parse_args() else {
-        eprintln!("usage: gogtty-browser --data DIR [--login FILE] https://…");
+        eprintln!("usage: gogtty-browser --data DIR [--login FILE] [--then URL] https://…");
         std::process::exit(2);
     };
     // SAFETY: no other thread exists yet. The DMABUF renderer shows black
@@ -208,7 +234,8 @@ fn main() {
     layout.pack_start(&pages, true, true, 0);
     window.add(&layout);
 
-    let ui = Ui { window: window.clone(), pages, address, login: args.login };
+    let then = Rc::new(RefCell::new(args.then));
+    let ui = Ui { window: window.clone(), pages, address, login: args.login, then };
     let first = WebView::with_context(&context);
     ui.add(&first);
     first.load_uri(&args.url);

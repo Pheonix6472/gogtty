@@ -54,7 +54,14 @@ async fn store() {
 
     let d = api.details(&hit.id, &germany()).await.unwrap();
     println!("{d:#?}");
-    assert!(!d.description.is_empty() && !d.description.contains('<'));
+    assert!(!d.description.text.is_empty() && !d.description.text.contains('<'));
+
+    let (id, times) = api.store_page("fallout_2").await.unwrap().expect("store page");
+    println!("{id} {times:?}");
+    assert_eq!(id, "1440166436");
+    assert!(times.main.is_some() && times.complete > times.main);
+    assert_eq!(api.products(&[id], &germany()).await.unwrap()[0].slug, "fallout_2");
+    assert!(api.store_page("no_such_game_here").await.unwrap().is_none());
     assert!(!d.screenshots.is_empty() && !d.features.is_empty() && !d.systems.is_empty());
 
     let cover = api.vertical_cover("1207658924").await.unwrap().expect("cover");

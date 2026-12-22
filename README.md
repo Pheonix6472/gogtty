@@ -20,6 +20,9 @@ The pictures show the demo mode with invented games.
 - Cloud saves for Windows versions, with backups and a question on conflicts
 - Achievements through [comet](https://github.com/imLinguin/comet)
 - Store with search, prices, wishlist and GOG's real checkout page
+- Time to beat on every game page: main story, with sides, 100%
+- Links in descriptions open the linked game, or the page in a window
+- Frame rate limit, resolution and mouse speed for every game
 - Keyboard and mouse everywhere, covers through the Kitty graphics protocol
 - On a console, every game gets its own gamescope. When it ends you are back
   in gogtty. While idle, only gogtty runs and uses no CPU time
@@ -60,14 +63,32 @@ games that grab the whole keyboard.
 
     sudo usermod -aG input $USER
 
-The console font has no covers and few symbols, so gogtty shows text cards.
+Covers are drawn into the framebuffer. That needs the `video` group:
+
+    sudo usermod -aG video $USER
+
+Without it, gogtty imitates the pictures with coloured blocks. Settings >
+Pictures turns them off.
+
+### Frame rate, resolution and mouse
+
+Games are limited to the refresh rate of the monitor. On a console they also
+get its full resolution and highest refresh rate. Change it on the game page
+under Options.
+
+- Windows games are limited through DXVK and VKD3D, which covers Direct3D 8 to
+  12. Native games need MangoHud, or gamescope with a coarser limit.
+- On a desktop, the game itself picks its resolution. Choosing one in the
+  options, or a mouse speed other than 100%, starts the game in gamescope.
+- The mouse speed affects games that capture the mouse, not a visible pointer.
 
 ## Your data
 
 - You sign in on GOG's own page. gogtty never sees your password or card
   number. It stores a login token that only your user can read.
 - The purchase happens on GOG's own checkout page. gogtty opens it and reloads
-  your library afterwards.
+  your library afterwards. The browser window keeps its own cookies, so that you
+  do not have to sign in for every purchase. Signing out deletes them.
 - Proton, umu-launcher and comet come from their GitHub releases and are
   checked against the published SHA-256 digests. umu-launcher downloads the
   Steam Linux Runtime to `~/.local/share/umu` on the first start.

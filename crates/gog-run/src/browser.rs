@@ -12,8 +12,17 @@ use crate::plan::{Plan, Step};
 pub enum Purpose {
     /// Ends by itself after the login and yields a one-time code.
     Login,
+    /// Signs in on the website first. That needs no input while the browser
+    /// still knows the login from gogtty's own sign-in.
     Checkout,
+    /// Any page a description links to.
+    Page,
 }
+
+/// Where www.gog.com sends its own visitors for signing in. The login service
+/// remembers the account, the website itself forgets it with every window.
+const WEBSITE_LOGIN: &str = "https://login.gog.com/auth?client_id=46755278331571209\
+&redirect_uri=https%3A%2F%2Fwww.gog.com%2Fon_login_success&response_type=code&layout=default";
 
 /// The browser program, next to gogtty or in `PATH`.
 pub fn program(gogtty: &Path) -> Option<PathBuf> {
@@ -38,7 +47,11 @@ pub async fn show(runner: &Runner<'_>, url: &str, purpose: Purpose) -> Result<Op
     if purpose == Purpose::Login {
         argv.extend(["--login".into(), result.display().to_string()]);
     }
-    argv.push(url.to_owned());
+    if purpose == Purpose::Checkout {
+        argv.extend(["--then".into(), url.to_owned(), WEBSITE_LOGIN.to_owned()]);
+    } else {
+        argv.push(url.to_owned());
+    }
     let label = "GOG page".to_owned();
     let main = Step { label, argv, ..Step::default() };
     let log = Some(runner.paths.cache.join("logs/browser.log"));

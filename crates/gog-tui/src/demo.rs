@@ -9,7 +9,8 @@ use gog_core::api::StoreSort;
 use gog_core::db::Playtime;
 use gog_core::install::{Action, Task};
 use gog_core::models::{
-    Achievement, Friend, Game, GameDetails, Installed, Platform, Price, StoreItem, StorePage, User,
+    Achievement, Friend, Game, GameDetails, Installed, Platform, Price, StoreItem, StorePage,
+    TimeToBeat, User,
 };
 use gog_core::util;
 use gog_run::launch::GameOptions;
@@ -342,6 +343,20 @@ impl Demo {
             Request::Details(id) => {
                 nap(60).await;
                 self.send(Event::Details(id.clone(), Box::new(Ok(details(&id)))));
+                let main = (art::seed(&title_of(&id)) % 60 + 8) as f32 / 2.0;
+                let times = TimeToBeat {
+                    main: Some(main),
+                    with_sides: Some(main + 6.5),
+                    complete: Some(main * 2.0 + 9.0),
+                };
+                self.send(Event::Times(id, Ok(times)));
+            }
+            Request::OpenLink(url) => {
+                let slug = gog_core::util::game_slug(&url);
+                match store_items().into_iter().find(|i| Some(&i.slug) == slug.as_ref()) {
+                    Some(item) => self.send(Event::Open(Box::new(item))),
+                    None => self.toast(Level::Info, "The demo does not open other pages"),
+                }
             }
             Request::Achievements(id) => {
                 let names = [
@@ -364,7 +379,7 @@ impl Demo {
                 let list = names.iter().map(|n| Friend { id: (*n).into(), name: (*n).into() });
                 self.send(Event::Friends(Ok(list.collect())));
             }
-            Request::Image { key, width, height, picker } => {
+            Request::Image { key, width, height, canvas } => {
                 let name = match &key {
                     ImageKey::Cover(id, _) => title_of(id),
                     ImageKey::Url(url) => url.clone(),
@@ -372,7 +387,7 @@ impl Demo {
                 let work = move || {
                     let image =
                         art::landscape(&name, u32::from(width) * 10, u32::from(height) * 20);
-                    art::fit(&picker, &image, width, height).map(Box::new)
+                    art::fit(&canvas, &image, width, height)
                 };
                 let picture = tokio::task::spawn_blocking(work).await.ok().flatten();
                 self.send(Event::Image(key, width, height, picture));
@@ -494,15 +509,21 @@ fn details(id: &str) -> GameDetails {
     GameDetails {
         id: id.into(),
         slug: slug(&title),
-        description: format!(
-            "{title} is an invented game that only exists in this demo.\n\n\
+        description: gog_core::util::rich_text(
+            &format!(
+                "{title} is an invented game that only exists in this demo.\n\n\
              The old road ends at the harbour, and nobody has walked it since the lanterns went \
              out. You inherit a map, a debt and a door that should not be there. Explore a world \
              that remembers what you did, talk your way out of trouble or into it, and decide who \
              gets to tell the story at the end.\n\n\
              • 30 hours of story with branching chapters\n\
              • Hand-drawn locations and an original soundtrack\n\
-             • Play alone or with one friend on the same couch"
+             • Play alone or with one friend on the same couch\n\n\
+             A demo version of the next game is \
+             <a href=\"/en/game/below_the_orchard\">available here</a>, and there is a \
+             <a href=\"https://example.com/\">page about the soundtrack</a>.",
+            )
+            .replace('\n', "<br>"),
         ),
         developers: "Example Studio".into(),
         publisher: "Example Games".into(),

@@ -265,6 +265,7 @@ impl Mock {
         let app = Router::new()
             .route("/auth/token", get(token))
             .route("/embed/userData.json", get(user))
+            .route("/www/en/game/{slug}", get(store_page))
             .route("/embed/user/data/games", get(owned))
             .route("/embed/account/getFilteredProducts", get(library))
             .route("/embed/user/wishlist.json", get(wishlist))
@@ -424,13 +425,31 @@ async fn price() -> Answer {
 }
 
 async fn details(Path(id): Path<String>) -> Answer {
-    ok(json!({"description": "<p>A <b>mock</b> game.</p>", "size": 12,
+    ok(
+        json!({"description": "<p>A <b>mock</b> game. Its demo is <a href=\"https://www.gog.com/game/mock_2003\">here</a>.</p>", "size": 12,
               "_links": {"store": {"href": format!("https://www.gog.com/en/game/mock_{id}")}},
               "_embedded": {"product": {"title": format!("Mock {id}"),
                                         "globalReleaseDate": "2026-01-02T00:00:00+01:00"},
                             "developers": [{"name": "Mock Studio"}],
                             "publisher": {"name": "Mock House"},
-                            "features": [{"name": "Cloud saves"}], "tags": [{"name": "RPG"}]}}))
+                            "features": [{"name": "Cloud saves"}], "tags": [{"name": "RPG"}]}}),
+    )
+}
+
+async fn store_page(Path(slug): Path<String>) -> Result<String, StatusCode> {
+    let id = slug.strip_prefix("mock_").ok_or(StatusCode::NOT_FOUND)?;
+    let entry = |time: &str, name: &str| {
+        format!(
+            "<span class=\"howlongtobeat-box__time\"> {time} </span>\
+             <span class=\"howlongtobeat-box__name\">{name}</span>"
+        )
+    };
+    Ok(format!(
+        "<html><div card-product=\"{id}\"></div>{}{}{}",
+        entry("8.5 h", "Main"),
+        entry("12 h", "Main + Sides"),
+        entry("31 h", "Completionist")
+    ))
 }
 
 async fn downlink(State(m): State<Mock>, h: HeaderMap, Path(id): Path<String>) -> Answer {

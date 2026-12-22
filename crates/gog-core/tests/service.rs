@@ -122,7 +122,12 @@ async fn store_wishlist_and_social() {
     assert!(list[0].unlocked.is_some() && list[1].unlocked.is_none());
 
     let d = api.details("1001", &locale).await.unwrap();
-    assert_eq!((d.description.as_str(), d.slug.as_str()), ("A mock game.", "mock_1001"));
+    assert_eq!(d.slug, "mock_1001");
+    assert!(d.description.text.starts_with("A mock game. Its demo is "));
+    let slug = gog_core::util::game_slug(&d.description.links[0]).unwrap();
+    let (id, times) = api.store_page(&slug).await.unwrap().unwrap();
+    assert_eq!((id.as_str(), times.main, times.complete), ("2003", Some(8.5), Some(31.0)));
+    assert!(api.store_page("gone").await.unwrap().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

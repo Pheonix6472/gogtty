@@ -22,6 +22,9 @@ pub struct Settings {
     pub output: String,
     pub refresh: u32,
     pub adaptive_sync: bool,
+    /// Mouse speed in percent, for games and for gogtty on a console.
+    pub mouse_games: u32,
+    pub mouse_ui: u32,
     pub gamescope_args: String,
     pub images: bool,
     pub list_view: bool,
@@ -43,6 +46,8 @@ impl Default for Settings {
             output: String::new(),
             refresh: 0,
             adaptive_sync: false,
+            mouse_games: 100,
+            mouse_ui: 100,
             gamescope_args: String::new(),
             images: true,
             list_view: false,

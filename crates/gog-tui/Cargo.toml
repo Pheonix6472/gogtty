@@ -28,6 +28,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 textwrap = "0.16.4"
 unicode-width = "0.2.3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+qrcode = { version = "0.15.0", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true

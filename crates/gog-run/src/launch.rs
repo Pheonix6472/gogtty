@@ -30,6 +30,36 @@ pub struct GameOptions {
     pub gamescope: Option<bool>,
     pub mangohud: bool,
     pub cloud_saves: Option<bool>,
+    /// Frames per second. `None` is the monitor's maximum, zero no limit.
+    pub fps: Option<u32>,
+    /// `None` is the monitor's own resolution.
+    pub resolution: Option<(u32, u32)>,
+    /// Mouse speed in percent. `None` follows the general setting.
+    pub mouse: Option<u32>,
+}
+
+/// Limit the frame rate from inside the game process, which hits every value
+/// exactly. Returns false if that is not possible.
+pub fn limit_frames(step: &mut Step, platform: Platform, fps: u32, mangohud: bool) -> bool {
+    let value = fps.to_string();
+    let mut set = |key: &str, value: &str| {
+        // Values from the environment option win.
+        step.env.entry(key.into()).or_insert_with(|| value.into());
+    };
+    match platform {
+        // Read by DXVK (Direct3D 8 to 11) and VKD3D (Direct3D 12).
+        Platform::Windows => {
+            set("DXVK_FRAME_RATE", &value);
+            set("VKD3D_FRAME_RATE", &value);
+            true
+        }
+        Platform::Linux if mangohud => {
+            set("MANGOHUD_CONFIG", &format!("read_cfg,no_display,fps_limit={value}"));
+            step.argv.insert(0, "mangohud".into());
+            true
+        }
+        Platform::Linux => false,
+    }
 }
 
 /// Split like a shell, without expanding anything.
@@ -122,8 +152,9 @@ impl Runner<'_> {
 
         let mut argv = Vec::new();
         if in_gamescope {
-            let outputs = if self.session.is_tty() { display::outputs() } else { Vec::new() };
-            let output = display::choose(&outputs, &self.gamescope.output);
+            // The setting is about consoles, a desktop places windows itself.
+            let wanted = if self.session.is_tty() { self.gamescope.output.as_str() } else { "" };
+            let output = display::choose(&display::outputs(), wanted);
             argv.push("gamescope".to_owned());
             argv.extend(gamescope::args(self.session, output.as_ref(), &self.gamescope));
         }
@@ -214,6 +245,19 @@ mod tests {
         assert_eq!(step.argv, ["env", "X=1", "/g/game.exe", "-a", "-b", "c d"]);
         assert_eq!(step.env["B"], "x y");
         assert!(step.wait_for_children);
+    }
+
+    #[test]
+    fn frame_limits() {
+        let options =
+            GameOptions { environment: "VKD3D_FRAME_RATE=30".into(), ..Default::default() };
+        let mut step = game_step(&task(), Platform::Linux, &options, None).unwrap();
+        assert!(limit_frames(&mut step, Platform::Windows, 144, false));
+        assert_eq!((&*step.env["DXVK_FRAME_RATE"], &*step.env["VKD3D_FRAME_RATE"]), ("144", "30"));
+        assert!(!limit_frames(&mut step, Platform::Linux, 144, false));
+        assert!(limit_frames(&mut step, Platform::Linux, 144, true));
+        assert_eq!(step.argv[..2], ["mangohud", "/g/game.exe"]);
+        assert!(step.env["MANGOHUD_CONFIG"].ends_with("fps_limit=144"));
     }
 
     #[test]

@@ -7,8 +7,15 @@ use crate::session::Session;
 pub struct Options {
     /// Connector to use on a TTY. Empty picks the largest monitor.
     pub output: String,
-    /// Zero leaves the choice to gamescope.
+    /// Zero means the highest rate of the monitor.
     pub refresh: u32,
+    /// Resolution for the game, scaled to the monitor. `None` is the
+    /// monitor's own.
+    pub resolution: Option<(u32, u32)>,
+    /// Mouse speed in percent, zero changes nothing.
+    pub mouse: u32,
+    /// Frame rate limit for games that cannot be limited otherwise. Zero is none.
+    pub framerate: u32,
     pub adaptive_sync: bool,
     pub mangoapp: bool,
     /// Additional arguments from the settings.
@@ -35,10 +42,23 @@ pub fn args(session: &Session, output: Option<&Output>, opts: &Options) -> Vec<S
         push(&["-f"]);
     }
     if let Some((w, h)) = &size {
-        push(&["-W", w, "-H", h, "-w", w, "-h", h]);
+        push(&["-W", w, "-H", h]);
     }
-    if opts.refresh > 0 {
-        push(&["-r", &opts.refresh.to_string()]);
+    let game = opts.resolution.map(|(w, h)| (w.to_string(), h.to_string())).or(size);
+    if let Some((w, h)) = &game {
+        push(&["-w", w, "-h", h]);
+    }
+    // Without a rate gamescope takes the monitor's default, often 60 Hz.
+    let known = output.map_or(0, |o| if session.is_tty() { o.refresh } else { o.current });
+    let refresh = if opts.refresh > 0 { opts.refresh } else { known };
+    if refresh > 0 {
+        push(&["-r", &refresh.to_string()]);
+    }
+    if opts.framerate > 0 {
+        push(&["--framerate-limit", &opts.framerate.to_string()]);
+    }
+    if opts.mouse > 0 && opts.mouse != 100 {
+        push(&["-s", &format!("{:.2}", f64::from(opts.mouse) / 100.0)]);
     }
     if opts.mangoapp {
         push(&["--mangoapp"]);
@@ -60,12 +80,27 @@ mod tests {
             width: 2560,
             height: 1440,
             gpu: Some("10de:2f04".into()),
+            card: "card1".into(),
+            refresh: 165,
+            current: 120,
+            sizes: vec![(2560, 1440)],
         };
-        let opts = Options { refresh: 165, ..Options::default() };
+        let opts = Options::default();
         assert_eq!(
             args(&Session::Tty("tty3".into()), Some(&out), &opts).join(" "),
             "--backend drm -O DP-1 --prefer-vk-device 10de:2f04 -W 2560 -H 1440 -w 2560 -h 1440 \
              -r 165 --force-windows-fullscreen --"
+        );
+        let opts = Options {
+            resolution: Some((1280, 720)),
+            mouse: 150,
+            framerate: 60,
+            ..Options::default()
+        };
+        assert_eq!(
+            args(&Session::Desktop, Some(&out), &opts).join(" "),
+            "-f -W 2560 -H 1440 -w 1280 -h 720 -r 120 --framerate-limit 60 -s 1.50 \
+             --force-windows-fullscreen --"
         );
         assert_eq!(
             args(&Session::Desktop, None, &Options::default()).join(" "),

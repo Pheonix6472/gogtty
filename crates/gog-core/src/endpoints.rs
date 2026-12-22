@@ -3,6 +3,8 @@
 pub struct Endpoints {
     pub auth: String,
     pub embed: String,
+    /// The website, for data no API has.
+    pub www: String,
     pub api: String,
     pub content: String,
     pub cdn: String,
@@ -20,6 +22,7 @@ impl Default for Endpoints {
         Self {
             auth: s("https://auth.gog.com"),
             embed: s("https://embed.gog.com"),
+            www: s("https://www.gog.com"),
             api: s("https://api.gog.com"),
             content: s("https://content-system.gog.com"),
             cdn: s("https://gog-cdn-fastly.gog.com"),
@@ -40,6 +43,7 @@ impl Endpoints {
         Self {
             auth: p("auth"),
             embed: p("embed"),
+            www: p("www"),
             api: p("api"),
             content: p("content"),
             cdn: p("cdn"),

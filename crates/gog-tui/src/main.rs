@@ -8,6 +8,7 @@ mod images;
 mod input;
 mod live;
 mod msg;
+mod pixels;
 mod queue;
 mod settings;
 mod theme;
@@ -35,6 +36,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::unbounded_channel;
 
 use app::App;
+use art::Canvas;
 use images::Images;
 use theme::Theme;
 
@@ -113,6 +115,8 @@ fn enter() -> std::io::Result<()> {
 fn leave() {
     let _ = execute!(
         stdout(),
+        // On a console this also removes the pictures.
+        Clear(ClearType::All),
         DisableBracketedPaste,
         DisableMouseCapture,
         LeaveAlternateScreen,
@@ -182,25 +186,38 @@ async fn run(demo: Option<bool>) -> Result<(), String> {
     enter().map_err(|e| e.to_string())?;
     // Asks the terminal for its abilities, so it has to happen before anything
     // else reads from it.
-    let picker = if console { None } else { Picker::from_query_stdio().ok() };
-    let picker = picker.or_else(|| (!console).then(Picker::halfblocks));
+    let mut painter = None;
+    let canvas = if console {
+        painter = open_painter(&session);
+        painter.as_ref().map_or(Canvas::Blocks, |p| Canvas::Pixels(p.cell().0, p.cell().1))
+    } else {
+        Canvas::Terminal(Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks()))
+    };
+    let mut returned = match (&painter, &session) {
+        (Some(_), Session::Tty(tty)) => Some(gog_run::framebuffer::watch(tty)),
+        _ => None,
+    };
     let theme = if console { Theme::console() } else { Theme::desktop() };
 
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout())).map_err(|e| e.to_string())?;
-    let mut app = App::new(request_tx, theme, Images::new(picker), session.clone(), settings);
+    let mut app = App::new(request_tx, theme, Images::new(canvas), session.clone(), settings);
     let mut input = Some(EventStream::new());
     let mut pointer = Pointer::open(&session);
     let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
     let mut hup = signal(SignalKind::hangup()).map_err(|e| e.to_string())?;
 
     while !app.quit {
+        pointer.speed(app.settings.mouse_ui);
         if input.is_some() {
-            terminal
+            let frame = terminal
                 .draw(|f| {
                     app.draw(f);
                     pointer.draw(f);
                 })
                 .map_err(|e| e.to_string())?;
+            if let Some(p) = &mut painter {
+                p.paint(frame.buffer, &app.pictures);
+            }
         }
         let deadline = app.deadline();
         tokio::select! {
@@ -214,11 +231,32 @@ async fn run(demo: Option<bool>) -> Result<(), String> {
                     None => std::future::pending().await,
                 }
             } => match key {
-                Some(Ok(key)) => handle(&mut app, &key),
+                Some(Ok(key)) => {
+                    if let (Input::Resize(w, h), Some(p)) = (&key, &mut painter) {
+                        // Another font on the console.
+                        app.images.canvas = if p.resize((*w, *h).into()) {
+                            Canvas::Pixels(p.cell().0, p.cell().1)
+                        } else {
+                            Canvas::Blocks
+                        };
+                        app.images.clear();
+                    }
+                    handle(&mut app, &key);
+                }
                 Some(Err(e)) => return Err(e.to_string()),
                 // The terminal is gone.
                 None => break,
             },
+            Some(()) = async {
+                match &mut returned {
+                    Some(r) => r.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(p) = &mut painter {
+                    p.forget();
+                }
+            }
             Some(mouse) = pointer.next(terminal.size().unwrap_or_default()) => {
                 if input.is_some() {
                     app.on_mouse(&mouse);
@@ -250,6 +288,9 @@ async fn run(demo: Option<bool>) -> Result<(), String> {
             execute!(stdout(), Clear(ClearType::All)).map_err(|e| e.to_string())?;
             terminal = Terminal::new(CrosstermBackend::new(stdout())).map_err(|e| e.to_string())?;
             app.images.clear();
+            if let Some(p) = &mut painter {
+                p.forget();
+            }
             input = Some(EventStream::new());
             pointer = Pointer::open(&session);
         }
@@ -266,6 +307,13 @@ fn handle(app: &mut App, input: &Input) {
         Input::Paste(text) => app.on_paste(text),
         _ => {}
     }
+}
+
+fn open_painter(session: &Session) -> Option<pixels::Painter> {
+    let Session::Tty(tty) = session else { return None };
+    let framebuffer = gog_run::framebuffer::Framebuffer::open(tty)?;
+    let (width, height) = crossterm::terminal::size().ok()?;
+    pixels::Painter::new(framebuffer, (width, height).into())
 }
 
 fn single_instance(paths: &Paths) -> Result<std::fs::File, String> {
@@ -294,6 +342,12 @@ impl Pointer {
 
     fn closed() -> Self {
         Self { mouse: None }
+    }
+
+    fn speed(&mut self, percent: u32) {
+        if let Some(m) = &mut self.mouse {
+            m.speed = percent.clamp(1, 1000) as i32;
+        }
     }
 
     async fn next(&mut self, size: ratatui::layout::Size) -> Option<crossterm::event::MouseEvent> {

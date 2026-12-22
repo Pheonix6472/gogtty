@@ -1,7 +1,8 @@
 //! Draws the state in `app.rs` and records where things can be clicked.
 
 use gog_core::models::{Game, StoreItem};
-use gog_core::util::{human_duration, human_size, now};
+use gog_core::util::{LINK_END, LINK_START, RichText, human_duration, human_size, now};
+use qrcode::{EcLevel, QrCode};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -11,7 +12,9 @@ use ratatui_image::Image;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{Action, App, Hit, Load, Overlay, Page, Row, Tab, Zone};
+use crate::art::Picture;
 use crate::msg::{DownloadState, ImageKey, Level};
+use crate::pixels::MARK;
 
 const CARD: u16 = 18;
 const GAP: u16 = 2;
@@ -67,6 +70,39 @@ fn ago(time: i64) -> String {
     }
 }
 
+/// A QR code from half blocks, or nothing if it does not fit.
+fn qr_code(text: &str, room: (u16, u16)) -> Vec<String> {
+    let Ok(code) = QrCode::with_error_correction_level(text, EcLevel::L) else {
+        return Vec::new();
+    };
+    let size = code.width();
+    let colors = code.into_colors();
+    // Four modules of margin are recommended, two are enough for most scanners.
+    let fits = |m: &usize| {
+        let full = size + 2 * m;
+        full <= room.0.into() && full.div_ceil(2) <= room.1.into()
+    };
+    let Some(margin) = [4, 3, 2].into_iter().find(fits) else { return Vec::new() };
+    let full = size + 2 * margin;
+    let dark = |x: usize, y: usize| {
+        let inside = |v: usize| (margin..margin + size).contains(&v);
+        inside(x) && inside(y) && colors[(y - margin) * size + x - margin] == qrcode::Color::Dark
+    };
+    (0..full)
+        .step_by(2)
+        .map(|y| {
+            (0..full)
+                .map(|x| match (dark(x, y), dark(x, y + 1)) {
+                    (true, true) => '█',
+                    (true, false) => '▀',
+                    (false, true) => '▄',
+                    (false, false) => ' ',
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// `width` cells filled up to `part` of `total`.
 fn bar(width: usize, part: u64, total: u64) -> (String, String) {
     let share = if total == 0 { 0.0 } else { part as f64 / total as f64 };
@@ -81,6 +117,8 @@ fn at(x: u16, y: u16, width: u16, height: u16, within: Rect) -> Rect {
 impl App {
     pub fn draw(&mut self, f: &mut Frame) {
         self.hits.clear();
+        self.links.clear();
+        self.pictures.clear();
         let area = f.area();
         let base = Style::new().bg(self.theme.bg).fg(self.theme.text);
         f.render_widget(Block::new().style(base), area);
@@ -408,7 +446,7 @@ impl App {
     fn draw_game_list(&mut self, f: &mut Frame, area: Rect, games: &[Game]) {
         let wide = area.width >= 96;
         let cover = ImageKey::Cover(String::new(), None);
-        let preview = wide && self.images.picker.is_some() && self.settings.images;
+        let preview = wide && self.settings.images;
         let list = if preview { Rect { width: area.width - 28, ..area } } else { area };
         let rows = usize::from(list.height);
         self.page_rows = rows;
@@ -611,7 +649,26 @@ impl App {
         if self.settings.images
             && let Some(p) = self.images.get(key, width, height, &tx)
         {
-            f.render_widget(Image::new(p).allow_clipping(true), area);
+            match p {
+                Picture::Terminal(p) => {
+                    f.render_widget(Image::new(p).allow_clipping(true), area);
+                }
+                Picture::Pixels(p) => {
+                    let mark = Style::new().fg(MARK).bg(Color::Black);
+                    f.render_widget(Clear, area);
+                    f.render_widget(Block::new().style(mark), area);
+                    self.pictures.push((area, p.clone()));
+                }
+                Picture::Blocks(cells) => {
+                    for (n, (c, fg, bg)) in cells.iter().enumerate() {
+                        let (x, y) = (n as u16 % width, n as u16 / width);
+                        if x < area.width && y < area.height {
+                            let cell = &mut f.buffer_mut()[(area.x + x, area.y + y)];
+                            cell.set_char(*c).set_fg(*fg).set_bg(*bg);
+                        }
+                    }
+                }
+            }
             return;
         }
         let t = &self.theme;
@@ -859,6 +916,7 @@ impl App {
         }
         lines.push(Line::default());
         lines.extend(self.detail_state(&id));
+        lines.push(self.time_to_beat(&id, head.width.into()));
         lines.push(Line::default());
         let used = lines.len() as u16;
         f.render_widget(Paragraph::new(lines), at(head.x, head.y, head.width, used, area));
@@ -905,6 +963,31 @@ impl App {
             },
             Tab::Achievements => self.draw_achievements(f, body, &id),
         }
+    }
+
+    fn time_to_beat(&self, id: &str, width: usize) -> Line<'static> {
+        let t = &self.theme;
+        let dim = Style::new().fg(t.dim);
+        let note = |text: &str| Line::styled(cut(&format!("Time to beat  {text}"), width), dim);
+        let times = match self.times.get(id) {
+            Some(Load::Ready(times)) => times,
+            Some(Load::Failed(_)) => return note("could not be loaded"),
+            _ => return note("…"),
+        };
+        // Short names where the long ones do not fit.
+        let names = if width >= 66 {
+            ["Main story", "With sides", "100%"]
+        } else {
+            ["Main", "Sides", "100%"]
+        };
+        let mut line = vec![Span::styled(if width >= 66 { "Time to beat" } else { "Time" }, dim)];
+        for (name, hours) in names.into_iter().zip([times.main, times.with_sides, times.complete]) {
+            if let Some(h) = hours {
+                line.push(Span::styled(format!("  {name} "), dim));
+                line.push(Span::raw(format!("{h}h")).bold());
+            }
+        }
+        if line.len() == 1 { note("no estimate on GOG") } else { Line::from(line) }
     }
 
     fn detail_state(&self, id: &str) -> Vec<Line<'static>> {
@@ -956,7 +1039,7 @@ impl App {
     fn draw_about(&mut self, f: &mut Frame, area: Rect, info: &gog_core::models::GameDetails) {
         let mut area = area;
         // Screenshots go on top if there is room for pictures and text.
-        let shots = self.images.picker.is_some() && self.settings.images;
+        let shots = self.settings.images;
         if shots && area.height >= 24 && !info.screenshots.is_empty() {
             let count = 3.min(info.screenshots.len()) as u16;
             let width = ((area.width - GAP * (count - 1)) / count).min(44);
@@ -970,10 +1053,9 @@ impl App {
                 area = at(area.x, area.y + height + 1, area.width, area.height - height - 1, area);
             }
         }
-        let t2 = &self.theme;
         let width = area.width.min(100);
-        let mut lines: Vec<Line> =
-            wrap(&info.description, width).into_iter().map(Line::raw).collect();
+        let mut lines = self.draw_links(f, area, width, &info.description);
+        let t2 = &self.theme;
         lines.push(Line::default());
         let systems = info
             .systems
@@ -1004,6 +1086,86 @@ impl App {
             }
         }
         self.draw_scroll(f, area, lines);
+    }
+
+    /// Lines of a text with links. Remembers the links, makes them clickable
+    /// and highlights the selected one.
+    fn draw_links(
+        &mut self,
+        _f: &Frame,
+        area: Rect,
+        width: u16,
+        rich: &RichText,
+    ) -> Vec<Line<'static>> {
+        // Pieces of text with the number of their link.
+        let mut lines: Vec<Vec<(String, Option<usize>)>> = Vec::new();
+        let (mut count, mut open) = (0, false);
+        for line in wrap(&rich.text, width) {
+            let mut parts = vec![(String::new(), open.then(|| count - 1))];
+            for c in line.chars() {
+                match c {
+                    LINK_START => {
+                        count += 1;
+                        open = true;
+                        parts.push((String::new(), Some(count - 1)));
+                    }
+                    LINK_END => {
+                        open = false;
+                        parts.push((String::new(), None));
+                    }
+                    c => {
+                        if let Some(p) = parts.last_mut() {
+                            p.0.push(c);
+                        }
+                    }
+                }
+            }
+            parts.retain(|p| !p.0.is_empty());
+            for (_, link) in &parts {
+                if let Some(url) =
+                    link.filter(|n| *n >= self.links.len()).and_then(|n| rich.links.get(n))
+                {
+                    self.links.push((lines.len(), url.clone()));
+                }
+            }
+            lines.push(parts);
+        }
+
+        let height = usize::from(area.height);
+        let scroll = self.view().scroll;
+        let seen = |line: usize| (scroll..scroll + height).contains(&line);
+        let link = self.view().link.filter(|n| self.links.get(*n).is_some_and(|l| seen(l.0)));
+        let link = link.or_else(|| self.links.iter().position(|l| seen(l.0)));
+        self.view_mut().link = link;
+
+        let focus = self.focused(Zone::Body);
+        let mut drawn = Vec::new();
+        for (n, parts) in lines.into_iter().enumerate() {
+            let mut x = area.x;
+            let mut spans = Vec::new();
+            for (text, target) in parts {
+                let cells = text.width() as u16;
+                let t = &self.theme;
+                let style = match target {
+                    None => Style::new(),
+                    Some(_) if focus && target == link => {
+                        Style::new().bg(t.accent).fg(t.on_accent).bold()
+                    }
+                    Some(_) => Style::new().fg(t.accent).add_modifier(Modifier::UNDERLINED),
+                };
+                if let Some((_, url)) = target.and_then(|n| self.links.get(n))
+                    && seen(n)
+                {
+                    let rect = at(x, area.y + (n - scroll) as u16, cells, 1, area);
+                    let action = Action::Link(url.clone());
+                    self.hit(rect, Hit::Act(Box::new(action)));
+                }
+                x += cells;
+                spans.push(Span::styled(text, style));
+            }
+            drawn.push(Line::from(spans));
+        }
+        drawn
     }
 
     fn draw_scroll(&mut self, f: &mut Frame, area: Rect, lines: Vec<Line>) {
@@ -1168,19 +1330,53 @@ impl App {
                     let list = at(inner.x, inner.y + lead, inner.width, rest, inner);
                     self.choices(f, list, &items, m.sel, active);
                 }
-                Overlay::Prompt { title, hint, input, .. } => {
+                Overlay::Prompt { title, hint, input, address, .. } => {
                     let width = 76.min(area.width - 4);
-                    // The long login address must stay in one piece to be copied.
-                    let hint = wrap(hint, width - 6);
-                    let height = hint.len() as u16 + 7;
+                    let mut hint = wrap(hint, width - 6);
+                    let mut code = Vec::new();
+                    if let Some((url, as_text)) = address {
+                        let room = (width - 6, area.height.saturating_sub(hint.len() as u16 + 12));
+                        if !*as_text {
+                            code = qr_code(url, room);
+                        }
+                        let first =
+                            wrap("1. Open this address and sign in to GOG there:", width - 6);
+                        if code.is_empty() {
+                            hint.splice(..1, first);
+                            hint.push(String::new());
+                            hint.extend(wrap(url, width - 6));
+                        } else {
+                            hint.extend(wrap("F2 shows the address instead.", width - 6));
+                        }
+                    }
+                    let height = (hint.len() + code.len()) as u16 + 7 + u16::from(!code.is_empty());
                     let inner = self.window(f, area, width, height, title);
                     let t = &self.theme;
                     let lines: Vec<Line> = hint.into_iter().map(Line::raw).collect();
-                    let used = lines.len() as u16;
+                    let mut used = lines.len() as u16;
                     f.render_widget(
                         Paragraph::new(lines).style(Style::new().fg(t.dim)),
                         at(inner.x, inner.y + 1, inner.width, used, inner),
                     );
+                    if !code.is_empty() {
+                        // Scanners want dark on light, whatever the theme is.
+                        let (dark, light) = if t.console {
+                            (Color::Black, Color::Gray)
+                        } else {
+                            (Color::Rgb(0, 0, 0), Color::Rgb(255, 255, 255))
+                        };
+                        let style = Style::new().fg(dark).bg(light);
+                        let cells = code[0].width() as u16;
+                        let x = inner.x + inner.width.saturating_sub(cells) / 2;
+                        for (n, line) in code.iter().enumerate() {
+                            let y = inner.y + used + 2 + n as u16;
+                            f.render_widget(
+                                Span::styled(line.clone(), style),
+                                at(x, y, cells, 1, inner),
+                            );
+                        }
+                        used += code.len() as u16 + 1;
+                    }
                     let field = at(inner.x, inner.y + used + 2, inner.width, 1, inner);
                     let (text, cursor) = input.view(usize::from(field.width.saturating_sub(2)));
                     let text = pad(&format!(" {text}"), field.width.into());

@@ -27,8 +27,17 @@ account or a real console is listed in `TODO_FOR_ME.md`.
 - Idle: no CPU time in 20 seconds, 13 MB of memory, no child processes
 - `install.sh` into a separate directory
 
+- Time to beat and links in descriptions with the real store
+- The QR code for signing in, read by zbarimg
+- Frame limit with MangoHud and vkcube in headless gamescope: 30 set, 29
+  measured. Proton passes the limit on to DXVK
+- Resolutions and refresh rates of the connected monitors
+- The website sign-in page that comes before the checkout, signed out
+
 ## Tested with stand-ins
 
+- Pictures on a console: written to an ordinary file instead of `/dev/fb0`
+- Mouse speed per game: arrives in the gamescope command line
 - Whole life of a game in a pseudo-terminal: login by pasted address, install,
   play, repair, update, offline start, uninstall, sign out (local server that
   imitates GOG)
@@ -47,6 +56,9 @@ account or a real console is listed in `TODO_FOR_ME.md`.
 - An owned Windows or Linux game from the real GOG
 - Generation 1 builds and generation 1 setup scripts with a real game
 - A purchase
+- Checkout without signing in again. It needs a signed-in browser
+- Covers in the framebuffer of a real console
+- Frame limit and mouse speed in a real game
 
 ## Decisions
 

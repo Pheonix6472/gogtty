@@ -257,6 +257,19 @@ fn setup_assistant() {
 }
 
 #[test]
+fn login_code() {
+    let mut t = Tui::start(&["--demo-setup"], (100, 50), &[]);
+    t.sees("Welcome");
+    t.press(&[ENTER, DOWN, ENTER]);
+    t.sees("Scan the code");
+    assert!(!t.text().contains("login.gog.com"));
+    assert!(t.text().lines().filter(|l| l.contains('▀') && l.contains('▄')).count() > 20);
+    t.keys("\x1bOQ");
+    t.sees("login.gog.com");
+    t.loses("Scan the code");
+}
+
+#[test]
 fn linux_console() {
     let mut t = Tui::start(&["--demo"], (100, 37), &[("TERM", "linux")]);
     t.sees("Ashes of Meridian");
@@ -276,6 +289,73 @@ fn linux_console() {
     for bad in ['●', '…', '€', '▶', '╭', '’'] {
         assert!(!raw.contains(bad), "{bad} is not in the console font");
     }
+}
+
+#[test]
+fn links_sorting_and_times() {
+    let mut t = Tui::start(&["--demo"], (130, 50), &[]);
+    t.sees("Ashes of Meridian");
+    t.click("Sort: Title");
+    t.click("Installed first");
+    t.press(&[DOWN, ENTER]);
+    t.sees("● Installed");
+    t.sees("Main story");
+    t.sees("100%");
+    // Tabs, text, first link.
+    t.press(&[DOWN, DOWN]);
+    t.sees("A demo version of the next game is available here,");
+    t.press(&[ENTER]);
+    t.sees("Buy for");
+    t.sees("Below the Orchard is an invented game");
+    // Back to the page with the link, then the second one.
+    t.press(&[ESC]);
+    t.sees("▶ Play");
+    t.press(&[DOWN, ENTER]);
+    t.sees("does not open other pages");
+    t.click("available here");
+    t.sees("Buy for");
+    t.press(&[ESC]);
+    std::thread::sleep(Duration::from_millis(100));
+    t.press(&[ESC]);
+    t.sees("Sort: Installed first");
+}
+
+#[test]
+fn pictures_in_the_framebuffer() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    file.as_file().set_len(960 * 640 * 4).unwrap();
+    let path = file.path().display().to_string();
+    let env = [
+        ("TERM", "linux"),
+        ("GOGTTY_TEST_CONSOLE", "tty99"),
+        ("GOGTTY_TEST_FRAMEBUFFER", path.as_str()),
+    ];
+    let mut t = Tui::start(&["--demo"], (120, 40), &env);
+    t.sees("Ashes of Meridian");
+    // Lit pixels in a cell of 8x16.
+    let lit = |x: usize, y: usize| {
+        let data = std::fs::read(file.path()).unwrap();
+        let rows = y * 16..(y + 1) * 16;
+        rows.flat_map(|r| (x * 8..(x + 1) * 8).map(move |c| (r * 960 + c) * 4))
+            .filter(|i| data[*i..*i + 3] != [0, 0, 0])
+            .count()
+    };
+    let column = 28;
+    t.until("a cover", |_| lit(column, 8) == 128 && lit(60, 12) == 128);
+    assert_eq!(lit(2, 8), 0, "the sidebar is left alone");
+    // Text on top of a picture is not painted over.
+    std::fs::write(file.path(), vec![0; 960 * 640 * 4]).unwrap();
+    t.press(&["?"]);
+    t.sees("move around");
+    assert_eq!(lit(60, 12), 0);
+    t.press(&[ESC]);
+    t.loses("move around");
+    t.until("pictures are back", |_| lit(60, 12) == 128);
+    if let Ok(to) = std::env::var("KEEP_FRAMEBUFFER") {
+        std::fs::copy(file.path(), to).unwrap();
+    }
+    t.keys("\x03");
+    t.exits();
 }
 
 #[test]
@@ -502,8 +582,25 @@ fn console_round_trip() {
     t.until("terminal taken back", |_| on_alternate(&t));
     t.sees("s played, last today");
     assert!(!t.text().contains("Quit gogtty?"));
-    let args = std::fs::read_to_string(log).unwrap();
+    let args = std::fs::read_to_string(&log).unwrap();
     assert!(args.starts_with("--backend drm"), "{args}");
+    assert!(!args.contains(" -s "), "{args}");
+    // Values of a single game reach gamescope.
+    std::fs::remove_file(&log).unwrap();
+    t.click("Options");
+    t.click("Mouse speed");
+    t.sees("Use general setting (100%)");
+    t.press(&[DOWN, DOWN, ENTER]);
+    t.until("mouse", |s| s.lines().any(|l| l.contains("Mouse speed") && l.contains("50%")));
+    t.click("Frame rate limit");
+    t.press(&[DOWN, DOWN, ENTER]);
+    t.until("rate", |s| s.lines().any(|l| l.contains("Frame rate limit") && l.contains("30")));
+    t.click("Play");
+    t.until("terminal released", |_| !on_alternate(&t));
+    t.until("terminal taken back", |_| on_alternate(&t));
+    let args = std::fs::read_to_string(&log).unwrap();
+    assert!(args.contains(" -s 0.50 "), "{args}");
+    std::thread::sleep(Duration::from_millis(500));
     t.press(&[ESC]);
     t.sees("Library  2");
     t.keys("\x03");

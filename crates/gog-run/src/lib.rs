@@ -3,6 +3,7 @@
 pub mod browser;
 pub mod comet;
 pub mod display;
+pub mod framebuffer;
 pub mod gamescope;
 pub mod launch;
 pub mod mouse;

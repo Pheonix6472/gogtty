@@ -1,6 +1,7 @@
 //! State of the UI and everything that changes it. Drawing is in `draw.rs`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
@@ -10,10 +11,11 @@ use gog_core::api::{StoreQuery, StoreSort};
 use gog_core::install::{Action as Job, Task};
 use gog_core::manifest::{LANGUAGES, language_name};
 use gog_core::models::{
-    Achievement, Friend, Game, GameDetails, Installed, Platform, StoreItem, User,
+    Achievement, Friend, Game, GameDetails, Installed, Platform, StoreItem, TimeToBeat, User,
 };
 use gog_core::saves::Direction;
 use gog_core::util::human_size;
+use gog_run::display::{self, Output};
 use gog_run::launch::GameOptions;
 use gog_run::runtimes::Tool;
 use gog_run::session::Session;
@@ -21,6 +23,7 @@ use ratatui::layout::Rect;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
+use crate::art::Pixels;
 use crate::images::Images;
 use crate::input::Input;
 use crate::msg::{
@@ -79,6 +82,8 @@ pub struct View {
     pub item: usize,
     /// First visible line or row of cards.
     pub scroll: usize,
+    /// Selected link of a text.
+    pub link: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,17 +166,20 @@ impl Filter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sort {
     Title,
+    Installed,
     LastPlayed,
     Playtime,
     Genre,
 }
 
 impl Sort {
-    const ALL: [Self; 4] = [Self::Title, Self::LastPlayed, Self::Playtime, Self::Genre];
+    const ALL: [Self; 5] =
+        [Self::Title, Self::Installed, Self::LastPlayed, Self::Playtime, Self::Genre];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Title => "Title",
+            Self::Installed => "Installed first",
             Self::LastPlayed => "Last played",
             Self::Playtime => "Playtime",
             Self::Genre => "Genre",
@@ -219,6 +227,7 @@ pub enum Action {
     SyncSaves(String, Direction),
     Log(String),
     Buy(StoreItem),
+    Link(String),
     Wish(String, bool),
     CheckUpdates,
     Set(Apply, String),
@@ -270,6 +279,8 @@ pub enum Overlay {
         hint: String,
         input: Input,
         apply: Apply,
+        /// Address shown as a QR code, and whether to show it as text instead.
+        address: Option<(&'static str, bool)>,
     },
     Install(Box<InstallDialog>),
     Text {
@@ -351,6 +362,7 @@ pub struct App {
     pub wishlist: Load<Vec<StoreItem>>,
     pub friends: Load<Vec<Friend>>,
     pub details: HashMap<String, Load<GameDetails>>,
+    pub times: HashMap<String, Load<TimeToBeat>>,
     pub achievements: HashMap<String, Load<Vec<Achievement>>>,
     pub options: HashMap<String, GameOptions>,
     pub downloads: Vec<Download>,
@@ -359,6 +371,10 @@ pub struct App {
     pub page: Page,
     pages: [View; 6],
     pub detail: Option<Detail>,
+    /// Pages that led to the current one through links.
+    trail: Vec<Detail>,
+    /// Connected monitors.
+    pub outputs: Vec<Output>,
     pub overlays: Vec<Overlay>,
     pub toasts: Vec<Toast>,
     pub terminal: Terminal,
@@ -368,6 +384,10 @@ pub struct App {
     pub columns: usize,
     pub page_rows: usize,
     pub scroll_max: usize,
+    /// Addresses in the text on screen and the line each one starts on.
+    pub links: Vec<(usize, String)>,
+    /// Pictures for the framebuffer.
+    pub pictures: Vec<(Rect, Arc<Pixels>)>,
 }
 
 fn menu(
@@ -392,6 +412,14 @@ fn three_way(v: &str) -> Option<bool> {
         "off" => Some(false),
         _ => None,
     }
+}
+
+fn percent(value: u32) -> String {
+    format!("{value}%")
+}
+
+fn percents() -> Vec<(String, String)> {
+    [25, 50, 75, 100, 125, 150, 200, 300, 400].map(|n| (percent(n), n.to_string())).to_vec()
 }
 
 impl App {
@@ -426,6 +454,7 @@ impl App {
             wishlist: Load::Idle,
             friends: Load::Idle,
             details: HashMap::new(),
+            times: HashMap::new(),
             achievements: HashMap::new(),
             options: HashMap::new(),
             downloads: Vec::new(),
@@ -434,6 +463,8 @@ impl App {
             page: Page::Library,
             pages: Default::default(),
             detail: None,
+            trail: Vec::new(),
+            outputs: gog_run::display::outputs(),
             overlays: Vec::new(),
             toasts: Vec::new(),
             terminal: Terminal::default(),
@@ -442,6 +473,8 @@ impl App {
             columns: 1,
             page_rows: 1,
             scroll_max: 0,
+            links: Vec::new(),
+            pictures: Vec::new(),
             settings,
         };
         if !app.settings.setup_done {
@@ -561,6 +594,9 @@ impl App {
         };
         match self.sort {
             Sort::Title => games.sort_by_cached_key(name),
+            Sort::Installed => {
+                games.sort_by_cached_key(|g| (!installed.contains(g.id.as_str()), name(g)));
+            }
             Sort::LastPlayed => {
                 games.sort_by_cached_key(|g| (-played(g).last_played, name(g)));
             }
@@ -602,6 +638,10 @@ impl App {
             return match d.tab {
                 Tab::Options => {
                     self.option_rows(&d.id).into_iter().nth(n).map_or(Action::None, |r| r.action)
+                }
+                Tab::About => {
+                    let link = d.view.link.and_then(|n| self.links.get(n));
+                    link.map_or(Action::None, |(_, url)| Action::Link(url.clone()))
                 }
                 _ => Action::None,
             };
@@ -763,9 +803,9 @@ impl App {
                 );
                 row(
                     "Account",
-                    "Sign in with another browser",
+                    "Sign in on another device",
                     String::new(),
-                    "For remote shells: open the page elsewhere and paste the final address.",
+                    "Shows a QR code. For remote shells or if the window does not work.",
                     Action::LoginPaste,
                 );
             }
@@ -844,9 +884,9 @@ impl App {
         );
         let mut outputs = vec![("Largest monitor".to_owned(), String::new())];
         outputs.extend(
-            gog_run::display::outputs()
-                .into_iter()
-                .map(|o| (format!("{} ({}x{})", o.name, o.width, o.height), o.name)),
+            self.outputs
+                .iter()
+                .map(|o| (format!("{} ({}x{})", o.name, o.width, o.height), o.name.clone())),
         );
         row(
             "Screen",
@@ -866,11 +906,11 @@ impl App {
         row(
             "Screen",
             "Refresh rate",
-            if s.refresh == 0 { "Automatic".into() } else { format!("{} Hz", s.refresh) },
-            "For gamescope.",
+            if s.refresh == 0 { "Monitor maximum".into() } else { format!("{} Hz", s.refresh) },
+            "For games on a console. The frame rate is set for every game in its options.",
             Action::Ask {
                 title: "Refresh rate".into(),
-                hint: "In Hz, 0 means automatic".into(),
+                hint: "In Hz, 0 means the highest rate of the monitor".into(),
                 value: s.refresh.to_string(),
                 apply: Apply::Settings(|s, v| {
                     let n = v.trim().parse().ok().filter(|n| *n == 0 || (20..=1000).contains(n));
@@ -896,11 +936,36 @@ impl App {
                 }),
             },
         );
-        toggle!(
-            "Screen",
-            "Pictures",
-            images,
-            "Covers and screenshots, if the terminal can show them."
+        toggle!("Screen", "Pictures", images, "Covers and screenshots.");
+        row(
+            "Mouse",
+            "Speed in games",
+            percent(s.mouse_games),
+            "Games can have their own value. On a desktop, other values than 100% use gamescope.",
+            Action::Choose(
+                "Speed in games".into(),
+                percents(),
+                s.mouse_games.to_string(),
+                Apply::Settings(|s, v| {
+                    s.mouse_games = v.parse().map_err(|_| "Not a number")?;
+                    Ok(())
+                }),
+            ),
+        );
+        row(
+            "Mouse",
+            "Speed in gogtty",
+            percent(s.mouse_ui),
+            "On a console, also for GOG pages. On a desktop, the desktop's own setting counts.",
+            Action::Choose(
+                "Speed in gogtty".into(),
+                percents(),
+                s.mouse_ui.to_string(),
+                Apply::Settings(|s, v| {
+                    s.mouse_ui = v.parse().map_err(|_| "Not a number")?;
+                    Ok(())
+                }),
+            ),
         );
 
         for (tool, version) in &self.tools.versions {
@@ -952,6 +1017,17 @@ impl App {
         rows
     }
 
+    /// Where games are expected to appear.
+    fn monitor(&self) -> Option<&Output> {
+        let wanted = if self.session.is_tty() { self.settings.output.as_str() } else { "" };
+        let chosen = display::choose(&self.outputs, wanted)?;
+        self.outputs.iter().find(|o| o.name == chosen.name)
+    }
+
+    fn top_rate(&self, monitor: &Output) -> u32 {
+        monitor.limit(self.session.is_tty(), self.settings.refresh)
+    }
+
     pub fn option_rows(&self, id: &str) -> Vec<Row> {
         let o = self.options.get(id).cloned().unwrap_or_default();
         let row = |label: &str, value: String, help, action| Row {
@@ -973,7 +1049,76 @@ impl App {
             let options = options.map(|(l, v)| (l.into(), v.into())).to_vec();
             Action::Choose(title.into(), options, now.into(), Apply::Options(id.into(), apply))
         };
+        let monitor = self.monitor();
+        let best = |text: Option<String>| match text {
+            Some(t) => format!("Monitor maximum ({t})"),
+            None => "Monitor maximum".into(),
+        };
+        let best_fps =
+            best(monitor.map(|m| self.top_rate(m)).filter(|r| *r > 0).map(|r| r.to_string()));
+        let best_size = best(monitor.map(|m| format!("{}x{}", m.width, m.height)));
+        let fps = |n: u32| if n == 0 { "No limit".into() } else { n.to_string() };
+        let size = |(w, h): (u32, u32)| format!("{w}x{h}");
+        let mut rates = vec![(best_fps.clone(), String::new()), (fps(0), "0".into())];
+        rates.extend(
+            [30, 40, 48, 60, 72, 75, 90, 100, 120, 144, 165, 180, 240, 360]
+                .map(|n| (n.to_string(), n.to_string())),
+        );
+        let mut sizes = vec![(best_size.clone(), String::new())];
+        sizes.extend(
+            monitor
+                .iter()
+                .flat_map(|m| m.sizes.iter().filter(|s| **s != (m.width, m.height)))
+                .map(|s| (size(*s), size(*s))),
+        );
+        let general = format!("Use general setting ({})", percent(self.settings.mouse_games));
+        let mut speeds = vec![(general.clone(), String::new())];
+        speeds.extend(percents());
         vec![
+            row(
+                "Frame rate limit",
+                o.fps.map_or(best_fps, fps),
+                "Windows games: Direct3D 8 to 12. Linux games need MangoHud for it.",
+                Action::Choose(
+                    "Frame rate limit".into(),
+                    rates,
+                    o.fps.map(|n| n.to_string()).unwrap_or_default(),
+                    Apply::Options(id.into(), |o, v| {
+                        o.fps = v.parse().ok();
+                        Ok(())
+                    }),
+                ),
+            ),
+            row(
+                "Resolution",
+                o.resolution.map_or(best_size, size),
+                "Lower ones are scaled up by gamescope, also on a desktop.",
+                Action::Choose(
+                    "Resolution".into(),
+                    sizes,
+                    o.resolution.map(size).unwrap_or_default(),
+                    Apply::Options(id.into(), |o, v| {
+                        o.resolution = v
+                            .split_once('x')
+                            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+                        Ok(())
+                    }),
+                ),
+            ),
+            row(
+                "Mouse speed",
+                o.mouse.map_or(general, percent),
+                "On a desktop, other values than 100% use gamescope.",
+                Action::Choose(
+                    "Mouse speed".into(),
+                    speeds,
+                    o.mouse.map(|n| n.to_string()).unwrap_or_default(),
+                    Apply::Options(id.into(), |o, v| {
+                        o.mouse = v.parse().ok();
+                        Ok(())
+                    }),
+                ),
+            ),
             row(
                 "Arguments",
                 o.arguments.clone(),
@@ -1124,6 +1269,19 @@ impl App {
             Event::Details(id, d) => {
                 self.details.insert(id, (*d).into());
             }
+            Event::Times(id, t) => {
+                // An old answer is better than an error.
+                if t.is_ok() || !matches!(self.times.get(&id), Some(Load::Ready(_))) {
+                    self.times.insert(id, t.into());
+                }
+            }
+            Event::Open(item) => {
+                if self.game(&item.id).is_some() || self.installed(&item.id).is_some() {
+                    self.open(item.id);
+                } else {
+                    self.open_item(*item);
+                }
+            }
             Event::Achievements(id, list) => {
                 self.achievements.insert(id, list.into());
             }
@@ -1258,7 +1416,11 @@ impl App {
     fn enter_page(&mut self, page: Page) {
         self.page = page;
         self.detail = None;
+        self.trail.clear();
         self.typing = false;
+        if page == Page::Settings {
+            self.outputs = display::outputs();
+        }
         match page {
             Page::Store if self.store.items.is_empty() && !self.store.loading => self.load_store(),
             Page::Wishlist if self.user.is_some() && !matches!(self.wishlist, Load::Ready(_)) => {
@@ -1283,16 +1445,27 @@ impl App {
             .chain(self.wishlist.ready().into_iter().flatten())
             .find(|i| i.id == id)
             .cloned();
-        let (title, cover, item) = match (owned, self.installed(&id), found) {
-            (Some(g), _, _) => (g.title, ImageKey::Cover(id.clone(), g.cover), None),
-            (None, Some(i), _) => (i.title.clone(), ImageKey::Cover(id.clone(), None), None),
-            (None, None, Some(i)) => (
-                i.title.clone(),
-                i.cover.clone().map_or(ImageKey::Cover(id.clone(), None), ImageKey::Url),
-                Some(i),
-            ),
+        let (title, cover) = match (owned, self.installed(&id), found) {
+            (Some(g), _, _) => (g.title, ImageKey::Cover(id.clone(), g.cover)),
+            (None, Some(i), _) => (i.title.clone(), ImageKey::Cover(id.clone(), None)),
+            (None, None, Some(i)) => return self.open_item(i),
             _ => return,
         };
+        self.open_page(id, title, cover, None);
+    }
+
+    fn open_item(&mut self, i: StoreItem) {
+        let cover = i.cover.clone().map_or(ImageKey::Cover(i.id.clone(), None), ImageKey::Url);
+        self.open_page(i.id.clone(), i.title.clone(), cover, Some(i));
+    }
+
+    fn open_page(&mut self, id: String, title: String, cover: ImageKey, item: Option<StoreItem>) {
+        if self.detail.as_ref().is_some_and(|d| d.id == id) {
+            return;
+        }
+        if !matches!(self.times.get(&id), Some(Load::Ready(_))) {
+            self.times.insert(id.clone(), Load::Loading);
+        }
         if !matches!(self.details.get(&id), Some(Load::Ready(_) | Load::Loading)) {
             self.details.insert(id.clone(), Load::Loading);
             self.send(Request::Details(id.clone()));
@@ -1305,7 +1478,8 @@ impl App {
         }
         self.typing = false;
         let view = View { zone: Zone::Bar, ..View::default() };
-        self.detail = Some(Detail { id, title, cover, item, tab: Tab::About, view });
+        let before = self.detail.replace(Detail { id, title, cover, item, tab: Tab::About, view });
+        self.trail.extend(before);
     }
 
     fn set_tab(&mut self, n: usize) {
@@ -1315,6 +1489,7 @@ impl App {
         d.tab = tab;
         d.view.scroll = 0;
         d.view.item = 0;
+        d.view.link = None;
         let id = d.id.clone();
         if tab == Tab::Achievements
             && signed_in
@@ -1339,6 +1514,14 @@ impl App {
         let jump = self.page_rows.max(1) * columns;
         let text = self.detail.is_some() && len == 0;
         let scroll_max = self.scroll_max;
+        // The next link in a direction, if it is on the screen.
+        let (scroll, link) = (self.view().scroll, self.view().link);
+        let seen = |n: &usize| {
+            self.links.get(*n).is_some_and(|(line, _)| (scroll..=scroll + jump).contains(line))
+        };
+        let next_link = link.map(|n| n + 1).filter(seen);
+        let last_link = link.and_then(|n| n.checked_sub(1)).filter(seen);
+        let links = !self.links.is_empty();
         let page = Page::ALL.iter().position(|p| *p == self.page).unwrap_or(0);
         let v = self.view_mut();
         let last = len.saturating_sub(1);
@@ -1370,8 +1553,12 @@ impl App {
             (Zone::Tabs, KeyCode::Left) => v.zone = Zone::Side,
             (Zone::Tabs, KeyCode::Right) => self.set_tab(tab + 1),
             (Zone::Tabs, KeyCode::Up) => v.zone = Zone::Bar,
-            (Zone::Tabs, KeyCode::Down) if len > 0 || scroll_max > 0 => v.zone = Zone::Body,
+            (Zone::Tabs, KeyCode::Down) if len > 0 || scroll_max > 0 || links => {
+                v.zone = Zone::Body
+            }
 
+            (Zone::Body, KeyCode::Up) if text && last_link.is_some() => v.link = last_link,
+            (Zone::Body, KeyCode::Down) if text && next_link.is_some() => v.link = next_link,
             (Zone::Body, KeyCode::Up) if text => {
                 if v.scroll == 0 {
                     v.zone = above;
@@ -1408,7 +1595,7 @@ impl App {
 
     fn back(&mut self) {
         if self.detail.is_some() {
-            self.detail = None;
+            self.detail = self.trail.pop();
             self.clamp();
         } else if self.has_search() && !self.search_input().text().is_empty() {
             self.search_input().clear();
@@ -1574,7 +1761,12 @@ impl App {
         let mut chosen = None;
         let mut submit = None;
         match self.overlays.last_mut() {
-            Some(Overlay::Prompt { input, apply, .. }) => match key.code {
+            Some(Overlay::Prompt { input, apply, address, .. }) => match key.code {
+                KeyCode::F(2) => {
+                    if let Some((_, as_text)) = address {
+                        *as_text = !*as_text;
+                    }
+                }
                 KeyCode::Esc => {
                     self.overlays.pop();
                 }
@@ -1898,6 +2090,7 @@ impl App {
                 self.toast(Level::Info, "Opening GOG's checkout. You confirm the order there");
                 self.send(Request::Checkout(item.slug));
             }
+            Action::Link(url) => self.send(Request::OpenLink(url)),
             Action::Wish(id, wanted) => {
                 if self.user.is_none() {
                     return self.toast(Level::Info, "Sign in to use your wishlist");
@@ -1927,6 +2120,7 @@ impl App {
                     hint,
                     input: Input::new(&value),
                     apply,
+                    address: None,
                 });
             }
             Action::Tool(tool) => {
@@ -1947,16 +2141,14 @@ impl App {
             }
             Action::Login => self.send(Request::Login),
             Action::LoginPaste => {
-                let text = format!(
-                    "1. Open this address in any browser and sign in:\n\n{}\n\n\
-                     2. You end up on an empty page. Copy its address and paste it here.",
-                    gog_core::auth::LOGIN_URL
-                );
                 self.overlays.push(Overlay::Prompt {
-                    title: "Sign in with another browser".into(),
-                    hint: text,
+                    title: "Sign in on another device".into(),
+                    hint: "1. Scan the code and sign in to GOG there.\n\
+                           2. You end up on an empty page. Copy its address and paste it here."
+                        .into(),
                     input: Input::default(),
                     apply: Apply::LoginCode,
+                    address: Some((gog_core::auth::LOGIN_URL, false)),
                 });
             }
             Action::AskLogout => {
@@ -2179,7 +2371,7 @@ fn folder(value: &str) -> Result<std::path::PathBuf, &'static str> {
 
 const HELP: &str = "\
 Arrow keys      move around, also into the sidebar and the buttons
-Enter           open or activate
+Enter           open or activate, also links in descriptions
 Esc             back
 Page Up/Down    move faster
 Home / End      first or last entry

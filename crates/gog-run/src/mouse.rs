@@ -8,9 +8,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::vt;
 
-/// Mouse counts per character cell.
-const COLUMN: i32 = 12;
-const ROW: i32 = 24;
+/// Mouse counts per character cell, times 100 to have room for the speed.
+const COLUMN: i32 = 12 * 100;
+const ROW: i32 = 24 * 100;
 /// The pointer disappears after a while without movement.
 const HIDE: Duration = Duration::from_secs(4);
 
@@ -34,6 +34,8 @@ pub struct Mouse {
     x: i32,
     y: i32,
     moved: Option<Instant>,
+    /// Speed in percent.
+    pub speed: i32,
 }
 
 impl Mouse {
@@ -52,7 +54,7 @@ impl Mouse {
                 std::thread::spawn(move || read(device, &tty, &tx));
             }
         }
-        found.then_some(Self { rx, x: 0, y: 0, moved: None })
+        found.then_some(Self { rx, x: 0, y: 0, moved: None, speed: 100 })
     }
 
     pub fn cell(&self) -> (u16, u16) {
@@ -99,8 +101,10 @@ impl Mouse {
                     self.y = i32::from(height) * ROW / 2;
                 }
                 self.moved = Some(Instant::now());
-                self.x = (self.x + dx).clamp(0, i32::from(width.max(1)) * COLUMN - 1);
-                self.y = (self.y + dy).clamp(0, i32::from(height.max(1)) * ROW - 1);
+                self.x = (self.x + dx.saturating_mul(self.speed))
+                    .clamp(0, i32::from(width.max(1)) * COLUMN - 1);
+                self.y = (self.y + dy.saturating_mul(self.speed))
+                    .clamp(0, i32::from(height.max(1)) * ROW - 1);
                 (self.cell() != before || !was_visible).then_some(Change::Moved)
             }
             Raw::Press(change) => {
@@ -151,7 +155,7 @@ mod tests {
     #[test]
     fn pointer_stays_on_screen() {
         let (_tx, rx) = unbounded_channel();
-        let mut m = Mouse { rx, x: 0, y: 0, moved: None };
+        let mut m = Mouse { rx, x: 0, y: 0, moved: None, speed: 100 };
         assert_eq!(m.apply(Raw::Press(Change::Left), 80, 25), Some(Change::Moved));
         m.moved = None;
         assert_eq!(m.apply(Raw::Move(1, 0), 80, 25), Some(Change::Moved));

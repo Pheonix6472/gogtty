@@ -29,6 +29,7 @@ x11rb = { version = "0.14.0", features = ["xtest"] }
 evdev = "0.13.2"
 gtk = { version = "0.19.0", features = ["v3_24"], optional = true }
 webkit2gtk = { version = "3.1.0", features = ["v2_40"], optional = true }
+drm = "0.15.0"
 
 [dev-dependencies]
 tempfile.workspace = true

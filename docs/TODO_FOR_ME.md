@@ -17,7 +17,7 @@ closes by itself. Let the assistant download the tools (about 600 MB).
 Expected: your name in the sidebar and your games in the library.
 
 If the window stays white or a captcha does not work, use "Use a browser on
-another device" and paste the final address.
+another device", scan the QR code and paste the final address.
 
 ## 3. A Linux game and a small Windows game
 
@@ -36,7 +36,10 @@ care about first:
 
 Ctrl+Alt+F3, log in, run `gogtty`, start a game.
 
-Expected: the game fills the largest monitor. Alt+F4 closes it and gogtty is
+Expected: gogtty shows real covers. If they look broken, turn them off in
+Settings > Pictures.
+
+The game fills the largest monitor. Alt+F4 closes it and gogtty is
 back. Also try the mouse in gogtty and open a checkout page from the store.
 
 If the screen stays black, press Alt+F4 twice, or go back with Ctrl+Alt+F2 and
@@ -50,7 +53,8 @@ You are already in the `input` group, nothing to do there.
 Open a game in the store, choose Buy, look at the page, close it with
 "Return to gogtty". You do not have to buy anything.
 
-Expected: you are signed in on the page and the right game is in the order.
+Expected: you are signed in on the page and the right game is in the order. If
+GOG asks for your login once more, sign in. The next purchase should not ask.
 
 ## 6. Before publishing on GitHub
 

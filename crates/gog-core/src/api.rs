@@ -12,7 +12,7 @@ use crate::endpoints::Endpoints;
 use crate::error::{Error, Result};
 use crate::models::*;
 use crate::paths::Paths;
-use crate::util::{clean, html_to_text};
+use crate::util::{clean, rich_text};
 use crate::{auth, http};
 
 #[derive(Clone)]
@@ -328,6 +328,17 @@ impl Api {
         Ok(parse_details(id, &raw?, price.ok().flatten()))
     }
 
+    /// Id and playing times of the game with this slug, read from its store
+    /// page. No API offers them. `None` if there is no such page any more.
+    pub async fn store_page(&self, slug: &str) -> Result<Option<(String, TimeToBeat)>> {
+        let url = format!("{}/en/game/{slug}", self.endpoints.www);
+        let body = match http::send(self.http.get(url), "the store page").await {
+            Err(Error::Http { status: 404, .. }) => return Ok(None),
+            other => other?.text().await?,
+        };
+        Ok(parse_store_page(&body))
+    }
+
     /// Portrait cover from GOG's games database, for library entries.
     pub async fn vertical_cover(&self, id: &str) -> Result<Option<String>> {
         let url = format!("{}/platforms/gog/external_releases/{id}", self.endpoints.gamesdb);
@@ -452,7 +463,7 @@ fn parse_details(id: &str, raw: &Value, price: Option<Price>) -> GameDetails {
         id: id.to_owned(),
         title: clean(embedded["product"]["title"].as_str().unwrap_or("Unknown")),
         slug: store.rsplit('/').next().unwrap_or("").to_owned(),
-        description: html_to_text(raw["description"].as_str().unwrap_or("")),
+        description: rich_text(raw["description"].as_str().unwrap_or("")),
         developers: names(&embedded["developers"]).join(", "),
         publisher: clean(embedded["publisher"]["name"].as_str().unwrap_or("")),
         release_date: embedded["product"]["globalReleaseDate"]
@@ -656,8 +667,48 @@ impl Product {
     }
 }
 
+fn parse_store_page(html: &str) -> Option<(String, TimeToBeat)> {
+    let after = |text: &'_ str, mark: &str| text.find(mark).map(|i| i + mark.len());
+    let id = &html[after(html, "card-product=\"")?..];
+    let id = &id[..id.find('"')?];
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut times = TimeToBeat::default();
+    let mut rest = html;
+    // The page repeats the box, the first four entries are all there is.
+    for _ in 0..4 {
+        let Some(at) = after(rest, "howlongtobeat-box__time\">") else { break };
+        rest = &rest[at..];
+        let time = rest.split('<').next().unwrap_or("").trim();
+        let hours = time.strip_suffix('h').and_then(|t| t.trim().parse::<f32>().ok());
+        let hours = hours.filter(|h| h.is_finite() && *h > 0.0);
+        let Some(at) = after(rest, "howlongtobeat-box__name\">") else { break };
+        rest = &rest[at..];
+        match rest.split('<').next().unwrap_or("").trim() {
+            "Main" => times.main = hours,
+            "Main + Sides" => times.with_sides = hours,
+            "Completionist" => times.complete = hours,
+            _ => {}
+        }
+    }
+    Some((id.to_owned(), times))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn times_from_the_store_page() {
+        let html = r#"<div card-product="42"></div><div class="howlongtobeat-wrapper">
+            <span class="howlongtobeat-box__time">30 h</span><span class="howlongtobeat-box__name">Main</span>
+            <span class="howlongtobeat-box__time"> 46.5 h </span><span class="howlongtobeat-box__name">Main + Sides</span>
+            <span class="howlongtobeat-box__time"> - </span><span class="howlongtobeat-box__name">Completionist</span>"#;
+        let (id, t) = super::parse_store_page(html).unwrap();
+        assert_eq!(id, "42");
+        assert_eq!((t.main, t.with_sides, t.complete), (Some(30.0), Some(46.5), None));
+        assert!(super::parse_store_page("<html>the start page</html>").is_none());
+    }
+
     use super::*;
 
     #[test]
