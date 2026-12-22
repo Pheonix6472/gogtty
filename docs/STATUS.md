@@ -55,13 +55,6 @@ works. The lists below are about the tests made during development.
 ## Not covered by these tests
 
 - Achievements and cloud saves with a real account
-- Opening the login page from the TUI. The browser and the hand-over were
-  tested separately
-- gamescope on DRM, Super+Q with a real keyboard, console mouse
-- An owned Windows or Linux game from the real GOG
-- Generation 1 builds and generation 1 setup scripts with a real game
-- Signing in with a real phone and a real account
-- A purchase
 - Checkout without signing in again. It needs a signed-in browser
 - Frame limit and mouse speed in a real game
 
