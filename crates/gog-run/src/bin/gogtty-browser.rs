@@ -221,7 +221,7 @@ fn main() {
     bar.set_margin_bottom(6);
     let back = gtk::Button::with_label("◀ Back");
     let reload = gtk::Button::with_label("Reload");
-    let close = gtk::Button::with_label("Return to gogtty (Alt+F4)");
+    let close = gtk::Button::with_label("Return to gogtty (Super+Q)");
     let address = gtk::Label::new(Some("Loading…"));
     bar.pack_start(&back, false, false, 0);
     bar.pack_start(&reload, false, false, 0);
@@ -256,8 +256,13 @@ fn main() {
     window.connect_key_press_event(|_, key| {
         let state = key.state();
         let k = key.keyval();
-        let quit = (k == gdk::keys::constants::F4 && state.contains(gdk::ModifierType::MOD1_MASK))
-            || (k == gdk::keys::constants::q && state.contains(gdk::ModifierType::CONTROL_MASK));
+        // Super arrives as Mod4 on X11.
+        let quit = k == gdk::keys::constants::q
+            && state.intersects(
+                gdk::ModifierType::CONTROL_MASK
+                    | gdk::ModifierType::SUPER_MASK
+                    | gdk::ModifierType::MOD4_MASK,
+            );
         if quit {
             gtk::main_quit();
         }

@@ -51,14 +51,15 @@ The assistant helps with the first steps. Everything is reachable with the
 arrow keys, Enter and Esc. Press `?` for all keys. `gogtty --demo` shows the
 interface without network and account.
 
-In a game or a GOG page, Alt+F4 closes the window and returns to gogtty. This
+In a game or a GOG page, Super+Q closes the window and returns to gogtty. This
 works in gamescope, which means always on a console. On a desktop, your window
-manager's own shortcut applies unless you turn on gamescope in the settings.
+manager's own shortcut applies. Alt+F4 is not used, because the Linux console
+switches to tty4 with it.
 
 ### On a console
 
 Log in on a console, for example with Ctrl+Alt+F3, and run `gogtty`. Being in
-the `input` group adds two things: the mouse in gogtty itself, and Alt+F4 for
+the `input` group adds two things: the mouse in gogtty itself, and Super+Q for
 games that grab the whole keyboard.
 
     sudo usermod -aG input $USER
@@ -84,6 +85,9 @@ under Options.
 
 ## Your data
 
+- To sign in with a phone, gogtty serves a small page in your home network while
+  the QR code is on the screen, for 15 minutes at most. It passes GOG's one-time
+  code on, never a password. The connection to it is not encrypted.
 - You sign in on GOG's own page. gogtty never sees your password or card
   number. It stores a login token that only your user can read.
 - The purchase happens on GOG's own checkout page. gogtty opens it and reloads

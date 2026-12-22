@@ -272,6 +272,14 @@ pub struct InstallDialog {
     pub sel: usize,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RemoteLogin {
+    /// Page of gogtty that takes the login back.
+    pub phone: Option<String>,
+    /// Show GOG's own address as text, for doing it by hand.
+    pub by_hand: bool,
+}
+
 pub enum Overlay {
     Menu(Menu),
     Prompt {
@@ -279,8 +287,8 @@ pub enum Overlay {
         hint: String,
         input: Input,
         apply: Apply,
-        /// Address shown as a QR code, and whether to show it as text instead.
-        address: Option<(&'static str, bool)>,
+        /// Set for signing in on another device.
+        remote: Option<RemoteLogin>,
     },
     Install(Box<InstallDialog>),
     Text {
@@ -378,6 +386,8 @@ pub struct App {
     pub overlays: Vec<Overlay>,
     pub toasts: Vec<Toast>,
     pub terminal: Terminal,
+    /// The page for phones was asked for.
+    phone: bool,
     pub quit: bool,
     // Written while drawing, read when handling input.
     pub hits: Vec<(Rect, Hit)>,
@@ -468,6 +478,7 @@ impl App {
             overlays: Vec::new(),
             toasts: Vec::new(),
             terminal: Terminal::default(),
+            phone: false,
             quit: false,
             hits: Vec::new(),
             columns: 1,
@@ -1239,6 +1250,14 @@ impl App {
                 }
                 self.user = user;
             }
+            Event::Phone(url) => {
+                if let Some(r) = self.remote_login() {
+                    r.phone = url;
+                }
+            }
+            Event::PhoneDone => {
+                self.overlays.retain(|o| !matches!(o, Overlay::Prompt { remote: Some(_), .. }));
+            }
             Event::Store(query, page) => {
                 if query != self.store.query {
                     return;
@@ -1354,6 +1373,22 @@ impl App {
             Event::Toast(level, text) => self.toast(level, text),
             Event::Suspend(ack) => self.terminal.suspend = Some(ack),
             Event::Resume => self.terminal.resume = true,
+        }
+    }
+
+    fn remote_login(&mut self) -> Option<&mut RemoteLogin> {
+        self.overlays.iter_mut().find_map(|o| match o {
+            Overlay::Prompt { remote, .. } => remote.as_mut(),
+            _ => None,
+        })
+    }
+
+    /// Take the page for phones away as soon as its dialog is gone, no matter
+    /// how it was closed.
+    pub fn tidy(&mut self) {
+        if self.phone && self.remote_login().is_none() {
+            self.phone = false;
+            self.send(Request::Phone(false));
         }
     }
 
@@ -1761,10 +1796,10 @@ impl App {
         let mut chosen = None;
         let mut submit = None;
         match self.overlays.last_mut() {
-            Some(Overlay::Prompt { input, apply, address, .. }) => match key.code {
+            Some(Overlay::Prompt { input, apply, remote, .. }) => match key.code {
                 KeyCode::F(2) => {
-                    if let Some((_, as_text)) = address {
-                        *as_text = !*as_text;
+                    if let Some(r) = remote {
+                        r.by_hand = !r.by_hand;
                     }
                 }
                 KeyCode::Esc => {
@@ -2120,7 +2155,7 @@ impl App {
                     hint,
                     input: Input::new(&value),
                     apply,
-                    address: None,
+                    remote: None,
                 });
             }
             Action::Tool(tool) => {
@@ -2143,13 +2178,13 @@ impl App {
             Action::LoginPaste => {
                 self.overlays.push(Overlay::Prompt {
                     title: "Sign in on another device".into(),
-                    hint: "1. Scan the code and sign in to GOG there.\n\
-                           2. You end up on an empty page. Copy its address and paste it here."
-                        .into(),
+                    hint: String::new(),
                     input: Input::default(),
                     apply: Apply::LoginCode,
-                    address: Some((gog_core::auth::LOGIN_URL, false)),
+                    remote: Some(RemoteLogin::default()),
                 });
+                self.phone = true;
+                self.send(Request::Phone(true));
             }
             Action::AskLogout => {
                 let text = "Your library disappears from gogtty until you sign in again. \
@@ -2385,7 +2420,7 @@ q               quit
 Mouse           click to open, right click for the game menu, wheel to scroll
 
 In a game or a GOG page
-Alt+F4          close it and return to gogtty. A second press forces it.";
+Super+Q         close it and return to gogtty. A second press forces it.";
 
 const ABOUT: &str = "\
 gogtty is an unofficial client for GOG games. It is not affiliated with or

@@ -27,12 +27,13 @@ ratatui-image = { version = "12.0.0", default-features = false, features = ["ima
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 textwrap = "0.16.4"
 unicode-width = "0.2.3"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "form"] }
+libc.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 qrcode = { version = "0.15.0", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
-libc.workspace = true
 portable-pty = "0.9.0"
 vt100 = "0.18.1"
 # For the stand-in GOG server shared with gog-core's tests.

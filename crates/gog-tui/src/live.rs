@@ -27,9 +27,11 @@ use gog_run::setup::{Context, Proton};
 use gog_run::{gamescope, task};
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
 
 use crate::art;
 use crate::msg::{Event, ImageKey, InstallInfo, Level, Library, QueueOp, Request, ToolState};
+use crate::phone;
 use crate::queue::Queue;
 use crate::settings::{Settings, locale};
 
@@ -52,6 +54,8 @@ struct Inner {
     user: Mutex<Option<User>>,
     /// Held while a game or a browser window is open.
     screen: tokio::sync::Mutex<()>,
+    /// Dropping it takes the page for phones away.
+    phone: Mutex<Option<oneshot::Sender<()>>>,
     /// Held while a runtime is being downloaded.
     installing: tokio::sync::Mutex<()>,
     tx: UnboundedSender<Event>,
@@ -92,6 +96,7 @@ impl Live {
             settings: Mutex::new(settings),
             user: Mutex::new(None),
             screen: tokio::sync::Mutex::new(()),
+            phone: Mutex::new(None),
             installing: tokio::sync::Mutex::new(()),
             api,
             db,
@@ -124,6 +129,15 @@ impl Live {
         });
         while let Some(request) = rx.recv().await {
             let me = self.clone();
+            if let Request::Phone(wanted) = request {
+                // In order, so that closing never overtakes opening.
+                let (tx, closed) = oneshot::channel();
+                *lock(&self.0.phone) = wanted.then_some(tx);
+                if wanted {
+                    tokio::spawn(async move { me.phone_login(closed).await });
+                }
+                continue;
+            }
             tokio::spawn(async move { me.handle(request).await });
         }
     }
@@ -182,6 +196,8 @@ impl Live {
             Request::Start => self.start().await,
             Request::Refresh => self.refresh(true).await,
             Request::Login => self.login().await,
+            // Done in `run`.
+            Request::Phone(_) => {}
             Request::LoginCode(code) => {
                 self.check("Sign in", self.finish_login(&code).await);
             }
@@ -382,11 +398,44 @@ impl Live {
 
     async fn finish_login(&self, code: &str) -> Result<()> {
         self.0.api.auth.login_with_code(code).await?;
+        self.signed_in().await;
+        Ok(())
+    }
+
+    /// Serve the page for phones until a login arrives or the dialog closes.
+    async fn phone_login(&self, mut closed: oneshot::Receiver<()>) {
+        let mut phone = match phone::open().await {
+            Ok(Some(p)) => p,
+            Ok(None) => return,
+            Err(e) => return tracing::warn!("phone page: {e}"),
+        };
+        self.send(Event::Phone(Some(phone.url.clone())));
+        let end = tokio::time::sleep(phone::OPEN_FOR);
+        tokio::pin!(end);
+        loop {
+            let (code, answer) = tokio::select! {
+                Some(c) = phone.codes.recv() => c,
+                _ = &mut closed => return,
+                () = &mut end => return self.send(Event::Phone(None)),
+            };
+            let result = self.0.api.auth.login_with_code(&code).await;
+            let _ = answer.send(result.is_ok());
+            match result {
+                Ok(()) => {
+                    drop(phone);
+                    self.send(Event::PhoneDone);
+                    return self.signed_in().await;
+                }
+                Err(e) => self.fail("Sign in", &e),
+            }
+        }
+    }
+
+    async fn signed_in(&self) {
         self.refresh(false).await;
         let name = lock(&self.0.user).as_ref().map(|u| u.name.clone()).unwrap_or_default();
         self.toast(Level::Good, format!("Signed in as {name}"));
         self.wishlist().await;
-        Ok(())
     }
 
     async fn logout(&self) {
@@ -467,7 +516,7 @@ impl Live {
         if !self.0.session.is_tty() {
             return work.await;
         }
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, rx) = oneshot::channel();
         self.send(Event::Suspend(tx));
         let _ = rx.await;
         let result = work.await;

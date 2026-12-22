@@ -201,7 +201,11 @@ impl Runner<'_> {
             }
         };
         if self.session.is_tty() {
-            vt::restore();
+            let _ = tokio::task::spawn_blocking(|| {
+                vt::wait_for_release();
+                vt::restore();
+            })
+            .await;
         }
         let result = std::fs::read_to_string(&status).ok();
         let _ = std::fs::remove_file(&status);

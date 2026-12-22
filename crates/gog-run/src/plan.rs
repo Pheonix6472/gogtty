@@ -24,7 +24,7 @@ pub struct Plan {
     pub setup: Vec<Step>,
     pub main: Step,
     pub log: Option<PathBuf>,
-    /// The supervisor runs inside gamescope and handles Alt+F4.
+    /// The supervisor runs inside gamescope and handles Super+Q.
     pub in_gamescope: bool,
     /// Console gogtty runs on. Enables the evdev watcher.
     pub tty: Option<String>,

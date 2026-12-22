@@ -8,6 +8,7 @@ mod images;
 mod input;
 mod live;
 mod msg;
+mod phone;
 mod pixels;
 mod queue;
 mod settings;
@@ -275,6 +276,7 @@ async fn run(demo: Option<bool>) -> Result<(), String> {
         while let Ok(event) = events.try_recv() {
             app.on_event(event);
         }
+        app.tidy();
         if let Some(ack) = app.terminal.suspend.take() {
             input = None;
             pointer = Pointer::closed();

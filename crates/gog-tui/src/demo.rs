@@ -294,6 +294,7 @@ impl Demo {
                 self.library();
                 self.toast(Level::Good, "Library is up to date");
             }
+            Request::Phone(_) => {}
             Request::Login | Request::LoginCode(_) => {
                 self.lock().signed_in = true;
                 self.user();

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Presses Alt+F4 on the X server in DISPLAY, for tests on a private Xwayland.
+"""Presses Super+Q on the X server in DISPLAY, for tests on a private Xwayland.
 
-Xwayland ignores the modifiers of simulated keys, so Alt is set through XKB.
+Xwayland ignores the modifiers of simulated keys, so Super is set through XKB.
 Refuses to run on a server with a window manager, which would be a desktop.
 """
 import ctypes as c
@@ -17,12 +17,12 @@ if not d:
 x.XGetSelectionOwner.restype = c.c_ulong
 if x.XGetSelectionOwner(d, x.XInternAtom(d, b"WM_S0", 0)):
     sys.exit("this server has a window manager")
-CORE, MOD1 = 0x100, 8
-f4 = x.XKeysymToKeycode(d, c.c_ulong(0xFFC1))
-x.XkbLockModifiers(d, CORE, MOD1, MOD1)
+CORE, MOD4 = 0x100, 64
+q = x.XKeysymToKeycode(d, c.c_ulong(0x71))
+x.XkbLockModifiers(d, CORE, MOD4, MOD4)
 for down in (1, 0):
-    t.XTestFakeKeyEvent(d, f4, down, c.c_ulong(0))
+    t.XTestFakeKeyEvent(d, q, down, c.c_ulong(0))
     x.XSync(d, 0)
     time.sleep(0.03)
-x.XkbLockModifiers(d, CORE, MOD1, 0)
+x.XkbLockModifiers(d, CORE, MOD4, 0)
 x.XSync(d, 0)

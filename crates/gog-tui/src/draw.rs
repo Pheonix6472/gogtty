@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui_image::Image;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{Action, App, Hit, Load, Overlay, Page, Row, Tab, Zone};
+use crate::app::{Action, App, Hit, Load, Overlay, Page, RemoteLogin, Row, Tab, Zone};
 use crate::art::Picture;
 use crate::msg::{DownloadState, ImageKey, Level};
 use crate::pixels::MARK;
@@ -67,6 +67,35 @@ fn ago(time: i64) -> String {
         d @ 2..=30 => format!("{d} days ago"),
         d @ 31..=364 => format!("{} months ago", d / 30),
         d => format!("{} years ago", d / 365),
+    }
+}
+
+/// Instructions for signing in on another device, and the address for the code.
+fn remote_hint(remote: &RemoteLogin) -> (String, String) {
+    let gog = gog_core::auth::LOGIN_URL;
+    match &remote.phone {
+        Some(url) if !remote.by_hand => (
+            format!(
+                "1. Scan the code with a phone in the same network, or open\n   {url}\n\
+                 2. Follow the steps on that page. gogtty then signs in by itself.\n\
+                 F2 shows how to do it without this page."
+            ),
+            url.clone(),
+        ),
+        _ if remote.by_hand => (
+            format!(
+                "1. Open this address and sign in to GOG there:\n\n{gog}\n\n\
+                 2. You end up on an empty page. Copy its address and paste it here."
+            ),
+            gog.into(),
+        ),
+        _ => (
+            "1. Scan the code and sign in to GOG there.\n\
+             2. You end up on an empty page. Copy its address and paste it here.\n\
+             F2 shows the address instead."
+                .into(),
+            gog.into(),
+        ),
     }
 }
 
@@ -1330,25 +1359,29 @@ impl App {
                     let list = at(inner.x, inner.y + lead, inner.width, rest, inner);
                     self.choices(f, list, &items, m.sel, active);
                 }
-                Overlay::Prompt { title, hint, input, address, .. } => {
+                Overlay::Prompt { title, hint, input, remote, .. } => {
                     let width = 76.min(area.width - 4);
-                    let mut hint = wrap(hint, width - 6);
                     let mut code = Vec::new();
-                    if let Some((url, as_text)) = address {
-                        let room = (width - 6, area.height.saturating_sub(hint.len() as u16 + 12));
-                        if !*as_text {
-                            code = qr_code(url, room);
+                    let hint = match remote {
+                        None => hint.clone(),
+                        Some(r) => {
+                            let (text, qr) = remote_hint(r);
+                            let lines = wrap(&text, width - 6).len() as u16;
+                            if !r.by_hand {
+                                code = qr_code(
+                                    &qr,
+                                    (width - 6, area.height.saturating_sub(lines + 10)),
+                                );
+                            }
+                            if code.is_empty() && r.phone.is_none() {
+                                // Too small for a code, or asked for the text.
+                                remote_hint(&RemoteLogin { by_hand: true, ..r.clone() }).0
+                            } else {
+                                text
+                            }
                         }
-                        let first =
-                            wrap("1. Open this address and sign in to GOG there:", width - 6);
-                        if code.is_empty() {
-                            hint.splice(..1, first);
-                            hint.push(String::new());
-                            hint.extend(wrap(url, width - 6));
-                        } else {
-                            hint.extend(wrap("F2 shows the address instead.", width - 6));
-                        }
-                    }
+                    };
+                    let hint = wrap(&hint, width - 6);
                     let height = (hint.len() + code.len()) as u16 + 7 + u16::from(!code.is_empty());
                     let inner = self.window(f, area, width, height, title);
                     let t = &self.theme;

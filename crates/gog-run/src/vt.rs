@@ -10,6 +10,28 @@ const KDSKBMODE: libc::Ioctl = 0x4B45;
 const K_UNICODE: libc::c_int = 3;
 const K_OFF: libc::c_int = 4;
 
+/// Wait until the keys of the closing shortcut are up again. Otherwise the
+/// console repeats them into the terminal.
+pub fn wait_for_release() {
+    use evdev::KeyCode;
+    let watched = [KeyCode::KEY_Q, KeyCode::KEY_LEFTMETA, KeyCode::KEY_RIGHTMETA];
+    let keyboards: Vec<evdev::Device> = evdev::enumerate()
+        .map(|(_, d)| d)
+        .filter(|d| d.supported_keys().is_some_and(|k| k.contains(KeyCode::KEY_Q)))
+        .collect();
+    let held = || {
+        keyboards
+            .iter()
+            .any(|d| d.get_key_state().is_ok_and(|s| watched.iter().any(|k| s.contains(*k))))
+    };
+    for _ in 0..100 {
+        if !held() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+}
+
 /// Return the console to text mode and drop keys typed in the meantime.
 pub fn restore() {
     let Ok(tty) = std::fs::File::options().read(true).write(true).open("/dev/tty") else {

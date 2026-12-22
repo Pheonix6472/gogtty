@@ -38,6 +38,8 @@ pub enum Request {
     Refresh,
     Login,
     LoginCode(String),
+    /// Offer the page for signing in on a phone, or take it away.
+    Phone(bool),
     Logout,
     Store(StoreQuery),
     Wishlist,
@@ -134,6 +136,10 @@ pub type Answer<T> = Result<T, String>;
 pub enum Event {
     Library(Library),
     User(Option<User>),
+    /// Address of the page for phones, if there is one.
+    Phone(Option<String>),
+    /// The login came in through that page.
+    PhoneDone,
     Store(StoreQuery, Answer<StorePage>),
     Wishlist(Answer<Vec<StoreItem>>),
     Details(String, Box<Answer<GameDetails>>),

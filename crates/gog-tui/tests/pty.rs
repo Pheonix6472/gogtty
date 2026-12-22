@@ -181,9 +181,9 @@ fn keyboard_reaches_everything() {
         s.lines().any(|l| l.contains("Prefer Linux versions") && l.contains("Off"))
     });
     t.press(&["?"]);
-    t.sees("Alt+F4");
+    t.sees("Super+Q");
     t.press(&[ESC]);
-    t.loses("Alt+F4");
+    t.loses("Super+Q");
     t.press(&["q"]);
     t.sees("Quit gogtty?");
     t.press(&[ENTER]);
@@ -414,6 +414,9 @@ fn whole_life_of_a_game() {
     let mut t = start();
     t.sees("Welcome");
     t.press(&[ENTER, DOWN, ENTER]);
+    t.sees("Scan the code with a phone");
+    // By hand, without the page for phones.
+    t.keys("\x1bOQ");
     t.sees("empty page");
     t.keys("\x1b[200~https://embed.gog.com/on_login_success?origin=client&code=good-code\x1b[201~");
     t.press(&[ENTER]);
@@ -530,6 +533,39 @@ fn whole_life_of_a_game() {
 
 /// The console path with a stand-in for gamescope: the UI lets go of the
 /// terminal, the game runs, the UI comes back.
+/// What a phone does with the page behind the QR code.
+fn phone_signs_in(screen: &str) {
+    let url = screen.split_whitespace().find(|w| w.starts_with("http://")).expect("an address");
+    let (host, path) = url["http://".len()..].split_once('/').unwrap();
+    let send = |method: &str, host_name: &str, path: &str, body: &str| {
+        let mut s = std::net::TcpStream::connect(host).unwrap();
+        write!(
+            s,
+            "{method} /{path} HTTP/1.1\r\nHost: {host_name}\r\nConnection: close\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let page = send("GET", host, path, "");
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("https://login.gog.com/auth?"));
+    assert!(send("GET", host, "", "").starts_with("HTTP/1.1 404"));
+    assert!(send("GET", "evil.test", path, "").starts_with("HTTP/1.1 404"));
+    let form = |code: &str| {
+        format!("address=https%3A%2F%2Fembed.gog.com%2Fon_login_success%3Fcode%3D{code}%26a%3Db")
+    };
+    let wrong = send("POST", host, path, "address=https%3A%2F%2Fevil.test%2F%3Fcode%3D%3Cb%3E");
+    assert!(wrong.starts_with("HTTP/1.1 400") && !wrong.contains("evil"), "{wrong}");
+    assert!(send("POST", host, path, &form("bad-code")).contains("did not accept"));
+    assert!(send("POST", host, path, &form("good-code")).contains("gogtty is signed in"));
+    // The page is gone afterwards.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(std::net::TcpStream::connect(host).is_err());
+}
+
 #[test]
 fn console_round_trip() {
     use std::os::unix::fs::PermissionsExt;
@@ -561,9 +597,8 @@ fn console_round_trip() {
     let mut t = Tui::start(&[], (120, 40), &env);
     t.sees("Welcome");
     t.press(&[ENTER, DOWN, ENTER]);
-    t.sees("empty page");
-    t.keys("https://embed.gog.com/on_login_success?origin=client&code=good-code");
-    t.press(&[ENTER]);
+    t.sees("Scan the code with a phone");
+    phone_signs_in(&t.text());
     t.sees("signed in as");
     t.press(&[ENTER, ENTER, DOWN, ENTER, ENTER]);
     t.sees("Console tty99");

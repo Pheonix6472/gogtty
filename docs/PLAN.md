@@ -46,12 +46,12 @@ gogtty (gog-tui)      UI, input, entry point
 gogtty (leaves raw mode, waits)
   `-- gamescope --backend drm
         `-- gogtty session        inner supervisor
-              |-- grabs Alt+F4 on gamescope's Xwayland
+              |-- grabs Super+Q on gamescope's Xwayland
               `-- umu-run / start.sh / gogtty-browser
 ```
 
 The supervisor is a child subreaper. It asks the focused window to close on the
-first Alt+F4 and ends the process tree if that does not help. An evdev watcher
+first Super+Q and ends the process tree if that does not help. An evdev watcher
 covers games that grab the keyboard, provided the user may read `/dev/input`.
 
 ### Login and purchase
@@ -81,7 +81,7 @@ covers the same updates with more traffic.
 2. Workspace, complete TUI on demo data
 3. Login and library
 4. Download, verify, update, uninstall
-5. Launching (native, Proton), gamescope, Alt+F4
+5. Launching (native, Proton), gamescope, Super+Q
 6. Cloud saves, achievements
 7. Store, search, wishlist, purchase
 8. Polish, errors, README, install script

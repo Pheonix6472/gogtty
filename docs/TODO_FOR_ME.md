@@ -17,7 +17,8 @@ closes by itself. Let the assistant download the tools (about 600 MB).
 Expected: your name in the sidebar and your games in the library.
 
 If the window stays white or a captcha does not work, use "Use a browser on
-another device", scan the QR code and paste the final address.
+another device", scan the QR code and
+follow the page on your phone.
 
 ## 3. A Linux game and a small Windows game
 
@@ -39,10 +40,10 @@ Ctrl+Alt+F3, log in, run `gogtty`, start a game.
 Expected: gogtty shows real covers. If they look broken, turn them off in
 Settings > Pictures.
 
-The game fills the largest monitor. Alt+F4 closes it and gogtty is
+The game fills the largest monitor. Super+Q closes it and gogtty is
 back. Also try the mouse in gogtty and open a checkout page from the store.
 
-If the screen stays black, press Alt+F4 twice, or go back with Ctrl+Alt+F2 and
+If the screen stays black, press Super+Q twice, or go back with Ctrl+Alt+F2 and
 run `pkill gamescope`. The log of the game is in the Manage menu. Settings >
 Screen lets you choose another monitor.
 

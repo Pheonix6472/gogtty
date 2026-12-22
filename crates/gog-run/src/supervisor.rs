@@ -1,6 +1,7 @@
-//! Runs next to the game and ends it on Alt+F4.
+//! Runs next to the game and ends it on Super+Q.
 //!
-//! Inside gamescope no window manager handles Alt+F4. The supervisor grabs the
+//! Inside gamescope no window manager closes windows. Alt+F4 is no option: on a
+//! console the kernel switches to tty4 with it. The supervisor grabs Super+Q as a
 //! key on gamescope's Xwayland server. If a game takes the keyboard for itself,
 //! the evdev watcher still sees the key, provided the user may read
 //! `/dev/input`.
@@ -25,7 +26,7 @@ use crate::vt;
 const POLL: Duration = Duration::from_millis(50);
 /// Time a game gets to save and quit after being asked nicely.
 const GRACE: Duration = Duration::from_secs(10);
-const XK_F4: u32 = 0xffc1;
+const XK_Q: u32 = 0x71;
 
 /// Entry point of `gogtty session PLAN`. Returns the exit code.
 pub fn run(plan_file: &Path) -> i32 {
@@ -99,7 +100,7 @@ fn note(log: Option<&File>, text: &str) {
 #[derive(Debug, PartialEq, Eq)]
 enum Ended {
     Exited(i32),
-    /// The user pressed Alt+F4.
+    /// The user pressed Super+Q.
     Closed,
     NotStarted(String),
 }
@@ -147,7 +148,7 @@ fn run_step(step: &Step, log: Option<&File>, keys: &mut Keys, status: Option<&Pa
         if keys.pressed() {
             let first = closing.is_none();
             closing.get_or_insert_with(Instant::now);
-            note(log, "Alt+F4");
+            note(log, "Super+Q");
             let asked = first && keys.x11.as_ref().is_some_and(X11::close_focused);
             if !asked && terminated.is_none() {
                 signal_all(libc::SIGTERM);
@@ -253,7 +254,7 @@ struct Keys {
 impl Keys {
     fn pressed(&mut self) -> bool {
         // Both sources report one key press, count it once.
-        let mut hit = self.x11.as_ref().is_some_and(X11::alt_f4);
+        let mut hit = self.x11.as_ref().is_some_and(X11::super_q);
         while self.rx.try_recv().is_ok() {
             hit = true;
         }
@@ -261,7 +262,7 @@ impl Keys {
             std::thread::sleep(Duration::from_millis(80));
             while self.rx.try_recv().is_ok() {}
             if let Some(x) = &self.x11 {
-                x.alt_f4();
+                x.super_q();
             }
         }
         hit
@@ -288,17 +289,17 @@ impl X11 {
             .reply()
             .ok()?;
         let per = usize::from(map.keysyms_per_keycode).max(1);
-        let code = min + map.keysyms.chunks(per).position(|c| c.contains(&XK_F4))? as u8;
+        let code = min + map.keysyms.chunks(per).position(|c| c.contains(&XK_Q))? as u8;
         // Num Lock and Caps Lock must not get in the way.
         for extra in [ModMask::default(), ModMask::LOCK, ModMask::M2, ModMask::LOCK | ModMask::M2] {
-            conn.grab_key(false, root, ModMask::M1 | extra, code, GrabMode::ASYNC, GrabMode::ASYNC)
+            conn.grab_key(false, root, ModMask::M4 | extra, code, GrabMode::ASYNC, GrabMode::ASYNC)
                 .ok()?;
         }
         conn.flush().ok()?;
         Some(Self { conn, root, protocols, delete })
     }
 
-    fn alt_f4(&self) -> bool {
+    fn super_q(&self) -> bool {
         let mut hit = false;
         while let Ok(Some(event)) = self.conn.poll_for_event() {
             hit |= matches!(event, Event::KeyPress(_));
@@ -353,11 +354,11 @@ impl X11 {
     }
 }
 
-/// Report Alt+F4 from any keyboard while `tty` is the visible console.
+/// Report Super+Q from any keyboard while `tty` is the visible console.
 fn watch_keyboards(tty: String, tx: &Sender<()>) {
     use evdev::{EventSummary, KeyCode};
     for (_, mut device) in evdev::enumerate() {
-        if !device.supported_keys().is_some_and(|k| k.contains(KeyCode::KEY_F4)) {
+        if !device.supported_keys().is_some_and(|k| k.contains(KeyCode::KEY_Q)) {
             continue;
         }
         let (tx, tty) = (tx.clone(), tty.clone());
@@ -367,10 +368,10 @@ fn watch_keyboards(tty: String, tx: &Sender<()>) {
                 for event in events {
                     let EventSummary::Key(_, key, value) = event.destructure() else { continue };
                     match key {
-                        KeyCode::KEY_LEFTALT => left = value != 0,
-                        KeyCode::KEY_RIGHTALT => right = value != 0,
-                        // On another console Alt+F4 switches consoles.
-                        KeyCode::KEY_F4
+                        KeyCode::KEY_LEFTMETA => left = value != 0,
+                        KeyCode::KEY_RIGHTMETA => right = value != 0,
+                        // Keys on other consoles are not for us.
+                        KeyCode::KEY_Q
                             if value == 1
                                 && (left || right)
                                 && vt::active().as_deref() == Some(tty.as_str())

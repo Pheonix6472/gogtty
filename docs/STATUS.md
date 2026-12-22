@@ -37,6 +37,7 @@ account or a real console is listed in `TODO_FOR_ME.md`.
 ## Tested with stand-ins
 
 - Pictures on a console: written to an ordinary file instead of `/dev/fb0`
+- Signing in with a phone: page, wrong and right codes, closing again
 - Mouse speed per game: arrives in the gamescope command line
 - Whole life of a game in a pseudo-terminal: login by pasted address, install,
   play, repair, update, offline start, uninstall, sign out (local server that
@@ -44,7 +45,7 @@ account or a real console is listed in `TODO_FOR_ME.md`.
 - Cloud saves between two machines including a conflict (same server)
 - Console path with a script in place of gamescope: terminal is released and
   taken back
-- Alt+F4 on a private Xwayland: normal window, frozen window, program without a
+- Super+Q on a private Xwayland: normal window, frozen window, program without a
   window. Key presses were simulated
 
 ## Not tested
@@ -52,9 +53,10 @@ account or a real console is listed in `TODO_FOR_ME.md`.
 - Real login, library, friends, achievements, cloud saves
 - Opening the login page from the TUI. The browser and the hand-over were
   tested separately
-- gamescope on DRM, Alt+F4 with a real keyboard, console mouse
+- gamescope on DRM, Super+Q with a real keyboard, console mouse
 - An owned Windows or Linux game from the real GOG
 - Generation 1 builds and generation 1 setup scripts with a real game
+- Signing in with a real phone and a real account
 - A purchase
 - Checkout without signing in again. It needs a signed-in browser
 - Covers in the framebuffer of a real console
