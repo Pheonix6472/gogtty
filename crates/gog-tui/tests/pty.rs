@@ -361,7 +361,7 @@ fn pictures_in_the_framebuffer() {
 #[test]
 fn window_sizes_and_signals() {
     let mut t = Tui::start(&["--demo"], (60, 18), &[]);
-    t.sees("Library");
+    t.sees("Library  23");
     t.press(&[ENTER]);
     t.sees("Play");
     for (cols, rows) in [(30, 8), (200, 60), (61, 19)] {
