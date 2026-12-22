@@ -1,0 +1,238 @@
+//! Builds launch plans and runs them, inside gamescope where needed.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use gog_core::error::IoContext;
+use gog_core::models::Platform;
+use gog_core::paths::Paths;
+use gog_core::{Error, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::plan::{Plan, Step};
+use crate::session::{Session, which};
+use crate::setup::Proton;
+use crate::task::PlayTask;
+use crate::{display, gamescope, vt};
+
+/// Settings of one game.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameOptions {
+    /// Extra arguments for the game.
+    pub arguments: String,
+    /// `NAME=value` pairs separated by spaces.
+    pub environment: String,
+    /// Commands in front of the game, such as `gamemoderun`.
+    pub wrapper: String,
+    /// `None` follows the global setting.
+    pub gamescope: Option<bool>,
+    pub mangohud: bool,
+    pub cloud_saves: Option<bool>,
+}
+
+/// Command line for one play task.
+pub fn game_step(
+    task: &PlayTask,
+    platform: Platform,
+    options: &GameOptions,
+    proton: Option<&Proton>,
+) -> Result<Step> {
+    let split = |s: &str, what: &str| {
+        shell_words::split(s).map_err(|_| Error::other(format!("Unbalanced quotes in {what}")))
+    };
+    let mut argv = vec![task.program.display().to_string()];
+    argv.extend(task.args.iter().cloned());
+    argv.extend(split(&options.arguments, "the arguments")?);
+    let mut step = match platform {
+        Platform::Linux => {
+            Step { label: task.name.clone(), argv, wait_for_children: true, ..Step::default() }
+        }
+        Platform::Windows => {
+            let proton = proton.ok_or_else(|| Error::other("Proton is not installed yet"))?;
+            proton.step(&task.name, argv, false)
+        }
+    };
+    let mut wrapper = split(&options.wrapper, "the wrapper")?;
+    if let Some(first) = wrapper.first()
+        && which(first).is_none()
+        && !Path::new(first).is_file()
+    {
+        return Err(Error::other(format!("The wrapper {first} is not installed")));
+    }
+    wrapper.append(&mut step.argv);
+    step.argv = wrapper;
+    step.cwd = Some(task.cwd.clone());
+    for pair in split(&options.environment, "the environment")? {
+        let (key, value) = pair
+            .split_once('=')
+            .filter(|(k, _)| !k.is_empty())
+            .ok_or_else(|| Error::other(format!("{pair} is not NAME=value")))?;
+        step.env.insert(key.into(), value.into());
+    }
+    Ok(step)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finished {
+    pub played: Duration,
+    /// Exit code of the game, or `None` if it never started.
+    pub code: Option<i32>,
+}
+
+pub struct Runner<'a> {
+    /// The gogtty executable, which also contains the supervisor.
+    pub gogtty: PathBuf,
+    pub session: &'a Session,
+    pub paths: &'a Paths,
+    /// Used on a TTY always, on a desktop only if set in `use_gamescope`.
+    pub gamescope: gamescope::Options,
+    pub use_gamescope: bool,
+}
+
+impl Runner<'_> {
+    /// Run `plan` and wait. On a TTY the caller must have released the terminal.
+    pub async fn run(&self, mut plan: Plan) -> Result<Finished> {
+        let in_gamescope = match self.session {
+            Session::Remote => {
+                return Err(Error::other(
+                    "There is no screen to open a window on. Start gogtty on a console or a desktop",
+                ));
+            }
+            Session::Tty(_) => true,
+            Session::Desktop => self.use_gamescope,
+        };
+        if in_gamescope && which("gamescope").is_none() {
+            return Err(Error::other("gamescope is not installed (pacman -S gamescope)"));
+        }
+
+        let unique = format!("{}-{}", std::process::id(), gog_core::util::now());
+        let file = self.paths.runtime.join(format!("plan-{unique}.json"));
+        let status = self.paths.runtime.join(format!("status-{unique}"));
+        plan.in_gamescope = in_gamescope;
+        plan.status = Some(status.clone());
+        if let Session::Tty(tty) = self.session {
+            plan.tty = Some(tty.clone());
+        }
+        let log = plan.log.clone();
+        plan.save(&file)?;
+
+        let mut argv = Vec::new();
+        if in_gamescope {
+            let outputs = if self.session.is_tty() { display::outputs() } else { Vec::new() };
+            let output = display::choose(&outputs, &self.gamescope.output);
+            argv.push("gamescope".to_owned());
+            argv.extend(gamescope::args(self.session, output.as_ref(), &self.gamescope));
+        }
+        argv.extend([
+            self.gogtty.display().to_string(),
+            "session".into(),
+            file.display().to_string(),
+        ]);
+        tracing::info!("starting {argv:?}");
+
+        let (out, err) = match &log {
+            Some(path) => {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir).at(dir)?;
+                }
+                // The supervisor writes to the same file, so everyone appends.
+                let _ = std::fs::remove_file(path);
+                let f = std::fs::OpenOptions::new().create(true).append(true).open(path);
+                let f = f.at(path)?;
+                (Stdio::from(f.try_clone().at(path)?), Stdio::from(f))
+            }
+            None => (Stdio::null(), Stdio::null()),
+        };
+        let started = Instant::now();
+        let mut child = tokio::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(Stdio::null())
+            .stdout(out)
+            .stderr(err)
+            .spawn()
+            .at(&argv[0])?;
+
+        // Time spent on setup steps does not count as playtime.
+        let mut game_started = None;
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        let exit = loop {
+            tokio::select! {
+                exit = child.wait() => break exit.at(&argv[0])?,
+                _ = tick.tick(), if game_started.is_none() => {
+                    if status.exists() {
+                        game_started = Some(Instant::now());
+                    }
+                }
+            }
+        };
+        if self.session.is_tty() {
+            vt::restore();
+        }
+        let result = std::fs::read_to_string(&status).ok();
+        let _ = std::fs::remove_file(&status);
+        let _ = std::fs::remove_file(&file);
+        if result.is_none() && !exit.success() {
+            let what = if in_gamescope { "gamescope" } else { "The game" };
+            return Err(Error::other(format!("{what} could not start. See the log for details")));
+        }
+        Ok(Finished {
+            played: game_started
+                .or(result.as_ref().map(|_| started))
+                .map_or(Duration::ZERO, |t| t.elapsed()),
+            code: result.and_then(|r| r.parse().ok()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task() -> PlayTask {
+        PlayTask {
+            name: "G".into(),
+            program: "/g/game.exe".into(),
+            args: vec!["-a".into()],
+            cwd: "/g".into(),
+            primary: true,
+        }
+    }
+
+    #[test]
+    fn wrapper_arguments_and_environment() {
+        let options = GameOptions {
+            arguments: "-b 'c d'".into(),
+            environment: "A=1 B='x y'".into(),
+            wrapper: "env X=1".into(),
+            ..GameOptions::default()
+        };
+        let step = game_step(&task(), Platform::Linux, &options, None).unwrap();
+        assert_eq!(step.argv, ["env", "X=1", "/g/game.exe", "-a", "-b", "c d"]);
+        assert_eq!(step.env["B"], "x y");
+        assert!(step.wait_for_children);
+    }
+
+    #[test]
+    fn mistakes_are_reported() {
+        let run = |o| game_step(&task(), Platform::Linux, &o, None).unwrap_err().to_string();
+        let o = GameOptions { arguments: "'x".into(), ..Default::default() };
+        assert!(run(o).contains("quotes"));
+        let o = GameOptions { wrapper: "no-such-tool".into(), ..Default::default() };
+        assert!(run(o).contains("no-such-tool"));
+        let o = GameOptions { environment: "FOO".into(), ..Default::default() };
+        assert!(run(o).contains("NAME=value"));
+    }
+
+    #[test]
+    fn windows_games_go_through_umu() {
+        let proton = Proton::new("/u/umu-run".into(), Path::new("/p"), Path::new("/pfx"), "5");
+        let step =
+            game_step(&task(), Platform::Windows, &GameOptions::default(), Some(&proton)).unwrap();
+        assert_eq!(step.argv, ["/u/umu-run", "/g/game.exe", "-a"]);
+        assert_eq!(step.env["GAMEID"], "umu-5");
+        assert_eq!(step.env["PROTON_VERB"], "waitforexitandrun");
+        assert!(game_step(&task(), Platform::Windows, &GameOptions::default(), None).is_err());
+    }
+}

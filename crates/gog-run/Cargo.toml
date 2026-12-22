@@ -1,4 +1,39 @@
 [package]
 name = "gog-run"
+description = "Launching, gamescope, Proton, comet and the kiosk browser for gogtty"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["browser"]
+# The kiosk browser needs GTK 3 and WebKitGTK 4.1.
+browser = ["dep:gtk", "dep:webkit2gtk"]
+
+[dependencies]
+gog-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+libc.workspace = true
+reqwest.workspace = true
+shell-words.workspace = true
+sha2.workspace = true
+flate2 = "1.1.11"
+tar = "0.4.47"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+x11rb = { version = "0.14.0", features = ["xtest"] }
+evdev = "0.13.2"
+gtk = { version = "0.19.0", features = ["v3_24"], optional = true }
+webkit2gtk = { version = "3.1.0", features = ["v2_40"], optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "gogtty-browser"
+path = "src/bin/gogtty-browser.rs"
+required-features = ["browser"]
