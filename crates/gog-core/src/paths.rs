@@ -1,0 +1,110 @@
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::error::{IoContext, Result};
+
+/// All locations gogtty writes to.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub data: PathBuf,
+    pub cache: PathBuf,
+    pub runtime: PathBuf,
+    pub default_games: PathBuf,
+}
+
+fn xdg(var: &str, home: &Path, fallback: &str) -> PathBuf {
+    match std::env::var_os(var).map(PathBuf::from) {
+        Some(p) if p.is_absolute() => p,
+        _ => home.join(fallback),
+    }
+}
+
+impl Paths {
+    pub fn from_env() -> Result<Self> {
+        let home = std::env::home_dir()
+            .filter(|h| h.is_absolute())
+            .ok_or_else(|| crate::Error::other("HOME is not set"))?;
+        let cache = xdg("XDG_CACHE_HOME", &home, ".cache").join("gogtty");
+        let runtime = match std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
+            Some(p) if p.is_absolute() => p.join("gogtty"),
+            _ => cache.join("run"),
+        };
+        Self {
+            data: xdg("XDG_DATA_HOME", &home, ".local/share").join("gogtty"),
+            cache,
+            runtime,
+            default_games: home.join("Games/gogtty"),
+        }
+        .prepare()
+    }
+
+    /// Everything below one directory. Used by tests and the demo mode.
+    pub fn under(root: &Path) -> Result<Self> {
+        Self {
+            data: root.join("data"),
+            cache: root.join("cache"),
+            runtime: root.join("run"),
+            default_games: root.join("games"),
+        }
+        .prepare()
+    }
+
+    fn prepare(self) -> Result<Self> {
+        for dir in [&self.data, &self.cache, &self.runtime] {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).at(dir)?;
+            // The directories hold tokens and browser sessions.
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).at(dir)?;
+        }
+        Ok(self)
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.data.join("library.db")
+    }
+    pub fn auth(&self) -> PathBuf {
+        self.data.join("auth.json")
+    }
+    pub fn log(&self) -> PathBuf {
+        self.cache.join("gogtty.log")
+    }
+    pub fn images(&self) -> PathBuf {
+        self.cache.join("images")
+    }
+    pub fn browser(&self) -> PathBuf {
+        self.data.join("browser")
+    }
+    pub fn runtimes(&self) -> PathBuf {
+        self.data.join("runtimes")
+    }
+    pub fn redist(&self) -> PathBuf {
+        self.data.join("redist")
+    }
+    pub fn manifest(&self, game: &str) -> PathBuf {
+        self.data.join("manifests").join(format!("{game}.json"))
+    }
+    pub fn support(&self, game: &str) -> PathBuf {
+        self.data.join("support").join(game)
+    }
+    pub fn prefix(&self, game: &str) -> PathBuf {
+        self.data.join("prefixes").join(game)
+    }
+    pub fn save_backups(&self, game: &str) -> PathBuf {
+        self.data.join("save-backups").join(game)
+    }
+    pub fn game_log(&self, game: &str) -> PathBuf {
+        self.cache.join("logs").join(format!("{game}.log"))
+    }
+}
+
+/// Write a file that only the user can read, replacing the old one atomically.
+pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut file =
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).at(&tmp)?;
+    file.write_all(data).at(&tmp)?;
+    file.sync_all().at(&tmp)?;
+    std::fs::rename(&tmp, path).at(path)
+}

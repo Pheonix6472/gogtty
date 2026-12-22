@@ -1,0 +1,4 @@
+[package]
+name = "gog-tui"
+version.workspace = true
+edition.workspace = true
