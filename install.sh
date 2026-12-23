@@ -40,8 +40,17 @@ if command -v pkg-config >/dev/null; then
     pkg-config --exists webkit2gtk-4.1 || missing="$missing webkit2gtk-4.1"
 fi
 if [ -n "$missing" ]; then
-    say "Missing packages:$missing"
-    say "On Arch Linux: sudo pacman -S --needed$missing"
+    say "Missing:$missing"
+    if command -v pacman >/dev/null; then
+        say "Install with: sudo pacman -S --needed$missing"
+    elif command -v apt >/dev/null; then
+        say "Install with: sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev"
+    elif command -v dnf >/dev/null; then
+        say "Install with: sudo dnf install gcc pkgconf gtk3-devel webkit2gtk4.1-devel"
+    elif command -v zypper >/dev/null; then
+        say "Install with: sudo zypper install gcc pkgconf gtk3-devel webkit2gtk3-devel"
+    fi
+    command -v cargo >/dev/null || say "Rust comes from https://rustup.rs if your distribution has an old one."
     exit 1
 fi
 
@@ -58,7 +67,7 @@ install -Dm644 assets/gogtty.svg "$icons/gogtty.svg"
 
 say "Installed to $bin."
 command -v gamescope >/dev/null ||
-    say "Note: games on a console need gamescope (sudo pacman -S gamescope)."
+    say "Note: games on a console need gamescope, a package of your distribution."
 case :$PATH: in
 *":$bin:"*) say "Start it with: gogtty" ;;
 *) say "$bin is not in your PATH. Start it with: $bin/gogtty" ;;

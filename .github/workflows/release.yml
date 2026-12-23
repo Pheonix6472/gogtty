@@ -1,0 +1,133 @@
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  # For Debian, Ubuntu, Fedora and openSUSE.
+  packages:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./packaging/linux/build.sh dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: |
+            dist/*.deb
+            dist/*.rpm
+          if-no-files-found: error
+
+  publish:
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    # A fresh Arch Linux shows whether the package names all it needs.
+    container: archlinux:base-devel
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Install tools
+        run: pacman -Syu --noconfirm --needed createrepo_c dpkg git github-cli namcap openssh pacman-contrib
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Fill in version and checksum
+        run: |
+          version=${TAG#v}
+          grep -qx "version = \"$version\"" Cargo.toml || {
+            echo "::error::Cargo.toml does not have version $version"
+            exit 1
+          }
+          useradd --create-home builder
+          echo "builder ALL=(ALL) NOPASSWD: /usr/bin/pacman" > /etc/sudoers.d/builder
+          install -d -o builder /tmp/aur
+          install -o builder -m644 packaging/aur/PKGBUILD /tmp/aur/PKGBUILD
+          cd /tmp/aur
+          sed -i "s/^pkgver=.*/pkgver=$version/" PKGBUILD
+          runuser -u builder -- updpkgsums
+          runuser -u builder -- makepkg --printsrcinfo > .SRCINFO
+          cat .SRCINFO
+      - name: Build and install the package
+        run: |
+          cd /tmp/aur
+          runuser -u builder -- makepkg --syncdeps --noconfirm
+          namcap PKGBUILD ./*.pkg.tar.zst
+          pacman -U --noconfirm ./*.pkg.tar.zst
+          test "$(gogtty --version)" = "gogtty ${TAG#v}"
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist
+      - name: Make the package sources
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          [ -n "$SIGNING_KEY" ] || {
+            echo "::error::The secret SIGNING_KEY is missing, run tools/setup-packages.sh once"
+            exit 1
+          }
+          cp /tmp/aur/*.pkg.tar.zst dist/
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          printf '%s\n' "$SIGNING_KEY" | gpg --batch --quiet --import
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          ./packaging/repo/build.sh dist site "https://$owner.github.io/${GITHUB_REPOSITORY#*/}"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --generate-notes --title "gogtty ${TAG#v}" dist/*
+      - name: Update the AUR
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          [ -n "$AUR_SSH_KEY" ] || {
+            echo "::notice::Skipped the AUR, there is no secret AUR_SSH_KEY yet. See docs/RELEASE.md"
+            exit 0
+          }
+          dir=$(mktemp -d)
+          (umask 077 && printf '%s\n' "$AUR_SSH_KEY" > "$dir/key")
+          # Published on https://aur.archlinux.org
+          echo "aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN" > "$dir/hosts"
+          export GIT_SSH_COMMAND="ssh -i $dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$dir/hosts -o StrictHostKeyChecking=yes"
+          git -c init.defaultBranch=master clone ssh://aur@aur.archlinux.org/gogtty.git "$dir/aur"
+          cp /tmp/aur/PKGBUILD /tmp/aur/.SRCINFO "$dir/aur/"
+          cd "$dir/aur"
+          git add PKGBUILD .SRCINFO
+          git diff --cached --quiet && { echo "The AUR is up to date"; exit 0; }
+          git -c user.name=Pheonix6472 -c user.email=216138522+Pheonix6472@users.noreply.github.com \
+            commit --message "Update to ${TAG#v}"
+          git push origin HEAD:master
+
+  # The package sources for apt, dnf, zypper and pacman.
+  pages:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

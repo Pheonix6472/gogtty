@@ -1,0 +1,50 @@
+# Maintainer: Pheonix6472 <216138522+Pheonix6472@users.noreply.github.com>
+# The release workflow of the project fills in version and checksum:
+# https://github.com/Pheonix6472/gogtty/tree/main/packaging/aur
+
+pkgname=gogtty
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Unofficial GOG client for the terminal, on any desktop or a bare Linux console'
+arch=('x86_64')
+url='https://github.com/Pheonix6472/gogtty'
+license=('GPL-3.0-or-later')
+depends=('glib2' 'glibc' 'gtk3' 'libgcc' 'libsoup3' 'webkit2gtk-4.1')
+makedepends=('cargo')
+optdepends=(
+  'gamescope: games on a console, resolution and mouse speed on a desktop'
+  'mangohud: exact frame rate limit for native games'
+  'umu-launcher: Windows games, otherwise gogtty downloads its own copy'
+)
+# LTO of makepkg breaks the C parts of some crates, Rust brings its own.
+options=('!lto' '!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target x86_64-unknown-linux-gnu
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  # Two builds, so that the terminal program does not link GTK.
+  cargo build --frozen --release -p gog-tui --bin gogtty
+  cargo build --frozen --release -p gog-run --features browser --bin gogtty-browser
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo test --frozen --release --workspace --lib
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 -t "$pkgdir/usr/bin" target/release/gogtty target/release/gogtty-browser
+  install -Dm644 -t "$pkgdir/usr/share/applications" assets/gogtty.desktop
+  install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" assets/gogtty.svg
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md
+}

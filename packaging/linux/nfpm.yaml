@@ -1,0 +1,52 @@
+# Packages for Debian, Ubuntu, Fedora and openSUSE, built by build.sh.
+name: gogtty
+arch: amd64
+version: ${VERSION}
+section: games
+maintainer: Pheonix6472 <216138522+Pheonix6472@users.noreply.github.com>
+description: |
+  Unofficial GOG client for the terminal
+  Installs, updates and starts your GOG games on any desktop or on a bare
+  Linux console.
+homepage: https://github.com/Pheonix6472/gogtty
+license: GPL-3.0-or-later
+
+contents:
+  - src: /build/gogtty
+    dst: /usr/bin/gogtty
+    file_info: { mode: 0755 }
+  - src: /build/gogtty-browser
+    dst: /usr/bin/gogtty-browser
+    file_info: { mode: 0755 }
+  - src: assets/gogtty.desktop
+    dst: /usr/share/applications/gogtty.desktop
+  - src: assets/gogtty.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/gogtty.svg
+  - src: LICENSE
+    dst: /usr/share/doc/gogtty/copyright
+    packager: deb
+  - src: LICENSE
+    dst: /usr/share/licenses/gogtty/LICENSE
+    packager: rpm
+
+recommends:
+  - gamescope
+  - mangohud
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.34)
+      - libgcc-s1
+      - libglib2.0-0t64 | libglib2.0-0
+      - libgtk-3-0t64 | libgtk-3-0
+      - libsoup-3.0-0
+      - libwebkit2gtk-4.1-0 (>= 2.40)
+  rpm:
+    # Names of libraries, because Fedora and openSUSE name the packages differently.
+    depends:
+      - libc.so.6(GLIBC_2.34)(64bit)
+      - libgcc_s.so.1()(64bit)
+      - libgtk-3.so.0()(64bit)
+      - libsoup-3.0.so.0()(64bit)
+      - libwebkit2gtk-4.1.so.0()(64bit)

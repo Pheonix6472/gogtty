@@ -20,7 +20,7 @@ use gog_core::{Error, Result, util};
 use gog_run::browser::{self, Purpose};
 use gog_run::comet;
 use gog_run::display;
-use gog_run::launch::{Finished, GameOptions, Runner, game_step, limit_frames};
+use gog_run::launch::{Finished, GameOptions, Runner, foreign, game_step, limit_frames};
 use gog_run::plan::Plan;
 use gog_run::runtimes::{Runtimes, Tool, ToolProgress};
 use gog_run::session::{Session, which};
@@ -832,6 +832,9 @@ impl Live {
             } else {
                 plan.main.argv.insert(0, "mangohud".into());
             }
+        }
+        if game.platform == Platform::Linux {
+            plan.main.argv = foreign(plan.main.argv);
         }
         let mut runner = self.runner(use_gamescope)?;
         runner.gamescope.mangoapp = options.mangohud;

@@ -8,6 +8,8 @@ use gog_core::auth::{CLIENT_ID, Token};
 use gog_core::error::IoContext;
 use gog_core::paths::{Paths, write_private};
 
+use crate::launch::foreign;
+
 pub struct Comet {
     child: tokio::process::Child,
 }
@@ -27,7 +29,9 @@ pub async fn start(program: &Path, token: &Token, user: &str, paths: &Paths) -> 
     let logs = paths.cache.join("logs");
     std::fs::create_dir_all(&logs).at(&logs)?;
     let log = std::fs::File::create(logs.join("comet.log")).at(&logs)?;
-    let child = tokio::process::Command::new(program)
+    let argv = foreign(vec![program.display().to_string()]);
+    let child = tokio::process::Command::new(&argv[0])
+        .args(&argv[1..])
         .args(["--from-heroic", "--username", user])
         // The variable name is comet's, not a typo here.
         .env("XDG_CONFIG_PATH", &config)

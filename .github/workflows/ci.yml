@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -29,3 +30,16 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked --features gog-run/browser -- -D warnings
       - run: cargo test --workspace --locked
+
+  nix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the Nix package
+        run: |
+          docker run --rm -v "$PWD:/src:ro" nixos/nix sh -euc '
+            cp -r /src /tmp/src
+            nix --extra-experimental-features "nix-command flakes" \
+              build path:/tmp/src --no-update-lock-file --print-build-logs --out-link /tmp/gogtty
+            /tmp/gogtty/bin/gogtty --version'

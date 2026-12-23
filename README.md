@@ -86,21 +86,87 @@ their owners. gogtty does not contain them, it loads them from GOG.
 
 ## Install
 
+gogtty runs on Linux on x86_64.
+
+If you used `./install.sh` before, run `./install.sh --uninstall` first.
+Otherwise the old copy in `~/.local/bin` starts instead of the package. Your
+games and settings stay.
+
+Add the package source once. After that, gogtty is updated together with the
+rest of your system, there is nothing to download by hand.
+
+### Arch Linux
+
+```sh
+curl -fsSLo /tmp/gogtty.asc https://pheonix6472.github.io/gogtty/gogtty.asc
+sudo pacman-key --add /tmp/gogtty.asc
+sudo pacman-key --lsign-key gogtty
+printf '\n[gogtty]\nServer = https://pheonix6472.github.io/gogtty/arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu gogtty
+```
+
+**Planned:** a package on the AUR. It is ready in
+[packaging/aur](packaging/aur/PKGBUILD) and waits for the AUR to accept new
+accounts again.
+
+### Debian, Ubuntu
+
+Debian 12, Ubuntu 22.04 or newer:
+
+```sh
+sudo curl -fsSLo /etc/apt/sources.list.d/gogtty.sources https://pheonix6472.github.io/gogtty/gogtty.sources
+sudo apt update
+sudo apt install gogtty
+```
+
+Debian 13, Ubuntu 22.04 and Ubuntu 24.04 have no gamescope. Without it, gogtty
+works on a desktop, but cannot start games on a console.
+
+### Fedora
+
+```sh
+sudo curl -fsSLo /etc/yum.repos.d/gogtty.repo https://pheonix6472.github.io/gogtty/gogtty.repo
+sudo dnf install gogtty
+```
+
+### openSUSE Tumbleweed
+
+```sh
+sudo zypper addrepo https://pheonix6472.github.io/gogtty/gogtty.repo
+sudo zypper install gogtty
+```
+
+### NixOS
+
+Try it without installing. The first start builds it, which takes a few minutes:
+
+```sh
+nix run github:Pheonix6472/gogtty
+```
+
+To install it, add the flake to yours. Updates come with `nix flake update`.
+
+```nix
+{
+  inputs.gogtty.url = "github:Pheonix6472/gogtty";
+  inputs.gogtty.inputs.nixpkgs.follows = "nixpkgs";
+
+  # in the configuration of the system, with inputs in specialArgs
+  environment.systemPackages = [ inputs.gogtty.packages.x86_64-linux.default ];
+}
+```
+
+gamescope, MangoHud and umu-launcher come with it. Native games run in an
+environment with the usual folders and libraries, because NixOS has none.
+
+### From source
+
 | Needed | For |
 |---|---|
-| Linux on x86_64 | everything |
 | Rust 1.92 or newer, pkgconf | building |
 | GTK 3, WebKitGTK 4.1 | GOG's sign-in and checkout pages |
 | gamescope | games on a console, optional on a desktop |
 | MangoHud | optional, exact frame limit for native games |
-
-On Arch Linux:
-
-```sh
-sudo pacman -S --needed git rust pkgconf gtk3 webkit2gtk-4.1 gamescope mangohud
-```
-
-Then, as your normal user:
 
 ```sh
 git clone https://github.com/Pheonix6472/gogtty.git
@@ -108,12 +174,20 @@ cd gogtty
 ./install.sh
 ```
 
-This builds gogtty and puts it into `~/.local`. To update, run `git pull` and
-`./install.sh` again. `./install.sh --uninstall` removes the program. Your games
-and settings stay.
+This builds gogtty and puts it into `~/.local`. If something is missing, it names
+the packages to install.
 
-Only Arch Linux has been tested. Other distributions should work if they have
-the packages above.
+To update, run this in the same folder. It only fetches the changes, there is no
+need to clone again:
+
+```sh
+git pull && ./install.sh
+```
+
+`./install.sh --uninstall` removes the program. Your games and settings stay.
+
+gogtty is developed and used on Arch Linux. On the other distributions, only
+installing and starting it has been tested, not playing. Reports are welcome.
 
 ## Use
 
@@ -237,6 +311,7 @@ GOGTTY_TEST_DIR=/some/dir \
 
 - [docs/PLAN.md](docs/PLAN.md): architecture
 - [docs/STATUS.md](docs/STATUS.md): what has been tested and how
+- [docs/RELEASE.md](docs/RELEASE.md): how a new version is published
 - [docs/CREDITS.md](docs/CREDITS.md): which parts are derived from other projects
 
 Most of the code was written with Claude Code.

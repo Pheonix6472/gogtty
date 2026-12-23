@@ -1,4 +1,6 @@
 /target
+/dist
+/result
 *.log
 auth.json
 *.db

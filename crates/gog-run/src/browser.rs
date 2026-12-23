@@ -41,7 +41,7 @@ pub async fn show(runner: &Runner<'_>, url: &str, purpose: Purpose) -> Result<Op
         return Err(Error::other("Only secure pages can be opened"));
     }
     let program = program(&runner.gogtty)
-        .ok_or_else(|| Error::other("gogtty-browser is missing. Run the install script again"))?;
+        .ok_or_else(|| Error::other("gogtty-browser is missing. Install gogtty again"))?;
     let result = runner.paths.runtime.join(format!("login-{}", std::process::id()));
     let _ = std::fs::remove_file(&result);
     let mut argv = vec![

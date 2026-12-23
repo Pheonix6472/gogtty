@@ -62,6 +62,20 @@ pub fn limit_frames(step: &mut Step, platform: Platform, fps: u32, mangohud: boo
     }
 }
 
+/// Command line for a program that was built for ordinary distributions, such
+/// as a native game. NixOS lacks the folders these expect, so the package for
+/// it sets `GOGTTY_FHS` to a program that provides them.
+pub fn foreign(argv: Vec<String>) -> Vec<String> {
+    inside(std::env::var("GOGTTY_FHS").ok(), argv)
+}
+
+fn inside(runner: Option<String>, mut argv: Vec<String>) -> Vec<String> {
+    if let Some(runner) = runner.filter(|r| !r.is_empty()) {
+        argv.insert(0, runner);
+    }
+    argv
+}
+
 /// Split like a shell, without expanding anything.
 pub fn split_words(s: &str, what: &str) -> Result<Vec<String>> {
     shell_words::split(s).map_err(|_| Error::other(format!("Unbalanced quotes in {what}")))
@@ -136,7 +150,7 @@ impl Runner<'_> {
             Session::Desktop => self.use_gamescope,
         };
         if in_gamescope && which("gamescope").is_none() {
-            return Err(Error::other("gamescope is not installed (pacman -S gamescope)"));
+            return Err(Error::other("gamescope is missing. Install it with your package manager"));
         }
 
         let unique = format!("{}-{}", std::process::id(), gog_core::util::now());
@@ -226,6 +240,14 @@ impl Runner<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreign_programs() {
+        let game = || vec!["mangohud".to_owned(), "/g/game".to_owned()];
+        assert_eq!(inside(None, game()), game());
+        assert_eq!(inside(Some(String::new()), game()), game());
+        assert_eq!(inside(Some("/fhs".into()), game()), ["/fhs", "mangohud", "/g/game"]);
+    }
 
     fn task() -> PlayTask {
         PlayTask {

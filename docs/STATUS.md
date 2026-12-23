@@ -32,6 +32,13 @@ below are about the tests made during development.
 - Idle: no CPU time in 20 seconds, 13 MB of memory, no child processes. Also no
   CPU time while connected for live news (debug build, local server)
 - `install.sh` into a separate directory
+- Packages in fresh containers, installed and started: Arch Linux, Debian 12 and
+  13, Ubuntu 22.04, 24.04 and 26.04, Fedora 45, openSUSE Tumbleweed. No game was
+  played there
+- The package sources for pacman, apt, dnf and zypper in the same containers, from
+  a local server: install, update to a newer version, refuse a changed list
+- The Nix package in a container: gogtty starts, and comet runs in the
+  environment for foreign programs. Not tried on a real NixOS
 - Time to beat and links in descriptions with the real store
 - The QR code for signing in, read by zbarimg
 - Frame limit with MangoHud and vkcube in headless gamescope: 30 set, 29
@@ -70,6 +77,7 @@ below are about the tests made during development.
 
 ## Not covered by these tests
 
+- The release workflow on GitHub. Its steps were tried in containers
 - Cancelling a friend request on the real GOG. No route for it is documented.
   gogtty checks the list afterwards and says so if the request is still there
 - Achievements and cloud saves with a real account
