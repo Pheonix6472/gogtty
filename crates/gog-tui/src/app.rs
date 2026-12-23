@@ -1,5 +1,7 @@
 //! State of the UI and everything that changes it. Drawing is in `draw.rs`.
 
+mod friends;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,8 +13,7 @@ use gog_core::api::{StoreQuery, StoreSort};
 use gog_core::install::{Action as Job, Task};
 use gog_core::manifest::{LANGUAGES, language_name};
 use gog_core::models::{
-    Achievement, Friend, Game, GameDetails, Installed, Platform, PlayedGame, Profile, StoreItem,
-    TimeToBeat, User,
+    Achievement, Friend, Game, GameDetails, Installed, Platform, StoreItem, TimeToBeat, User,
 };
 use gog_core::saves::Direction;
 use gog_core::util::human_size;
@@ -28,11 +29,12 @@ use crate::art::Pixels;
 use crate::images::Images;
 use crate::input::Input;
 use crate::msg::{
-    Answer, Download, DownloadState, Event, ImageKey, InstallInfo, Level, Library, QueueOp,
+    Answer, Bond, Download, DownloadState, Event, ImageKey, InstallInfo, Level, Library, QueueOp,
     Request, ToolState,
 };
 use crate::settings::Settings;
 use crate::theme::Theme;
+pub use friends::{Relation, Social};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -92,6 +94,12 @@ pub enum Tab {
     About,
     Achievements,
     Options,
+    // On the page of a user.
+    Profile,
+    Games,
+    /// The friends of the user.
+    Circle,
+    Chat,
 }
 
 impl Tab {
@@ -100,6 +108,10 @@ impl Tab {
             Self::About => "About",
             Self::Achievements => "Achievements",
             Self::Options => "Options",
+            Self::Profile => "Profile",
+            Self::Games => "Games",
+            Self::Circle => "Friends",
+            Self::Chat => "Chat",
         }
     }
 }
@@ -195,6 +207,7 @@ pub enum Apply {
     Options(String, fn(&mut GameOptions, &str) -> Result<(), &'static str>),
     InstallFolder,
     LoginCode,
+    AddFriend,
 }
 
 #[derive(Debug, Clone)]
@@ -230,7 +243,11 @@ pub enum Action {
     Buy(StoreItem),
     Link(String),
     Friend(Friend),
+    Chat(Friend),
     AllFriends,
+    AddFriend,
+    Bond(Friend, Bond),
+    AskRemove(Friend),
     Wish(String, bool),
     CheckUpdates,
     Set(Apply, String),
@@ -371,10 +388,7 @@ pub struct App {
     pub typing: bool,
     pub store: Store,
     pub wishlist: Load<Vec<StoreItem>>,
-    pub friends: Load<Vec<Friend>>,
-    /// The friend whose games are shown, and the position in them.
-    pub friend: Option<(Friend, View)>,
-    pub profiles: HashMap<String, Load<Option<Profile>>>,
+    pub social: Social,
     pub details: HashMap<String, Load<GameDetails>>,
     pub times: HashMap<String, Load<TimeToBeat>>,
     pub achievements: HashMap<String, Load<Vec<Achievement>>>,
@@ -468,9 +482,7 @@ impl App {
                 due: None,
             },
             wishlist: Load::Idle,
-            friends: Load::Idle,
-            friend: None,
-            profiles: HashMap::new(),
+            social: Social::default(),
             details: HashMap::new(),
             times: HashMap::new(),
             achievements: HashMap::new(),
@@ -526,17 +538,17 @@ impl App {
     }
 
     pub fn view(&self) -> &View {
-        match (&self.detail, &self.friend) {
+        match (&self.detail, &self.social.open) {
             (Some(d), _) => &d.view,
-            (None, Some((_, view))) => view,
+            (None, Some(v)) => &v.view,
             (None, None) => &self.pages[self.page as usize],
         }
     }
 
     pub fn view_mut(&mut self) -> &mut View {
-        match (&mut self.detail, &mut self.friend) {
+        match (&mut self.detail, &mut self.social.open) {
             (Some(d), _) => &mut d.view,
-            (None, Some((_, view))) => view,
+            (None, Some(v)) => &mut v.view,
             (None, None) => &mut self.pages[self.page as usize],
         }
     }
@@ -655,8 +667,8 @@ impl App {
             Page::Store => self.store.items.len(),
             Page::Wishlist => self.wishlist.ready().map_or(0, Vec::len),
             Page::Downloads => self.downloads.len(),
-            Page::Friends if self.friend.is_some() => self.friend_games().len(),
-            Page::Friends => self.friends.ready().map_or(0, Vec::len),
+            Page::Friends if self.social.open.is_some() => self.visit_len(),
+            Page::Friends => self.social.people().len(),
             Page::Settings => self.setting_rows().len(),
         }
     }
@@ -685,16 +697,8 @@ impl App {
                 .downloads
                 .get(n)
                 .map_or(Action::None, |d| Action::QueueMenu(d.task.game_id.clone())),
-            Page::Friends if self.friend.is_some() => match self.friend_games().get(n) {
-                Some(g) if self.game(&g.id).is_some() => Action::Open(g.id.clone()),
-                Some(g) if !g.url.is_empty() => Action::Link(g.url.clone()),
-                _ => Action::None,
-            },
-            Page::Friends => self
-                .friends
-                .ready()
-                .and_then(|l| l.get(n))
-                .map_or(Action::None, |f| Action::Friend(f.clone())),
+            Page::Friends if self.social.open.is_some() => self.visit_action(n),
+            Page::Friends => self.person_action(n),
             Page::Settings => {
                 self.setting_rows().into_iter().nth(n).map_or(Action::None, |r| r.action)
             }
@@ -704,7 +708,8 @@ impl App {
     pub fn tabs(&self) -> Vec<Tab> {
         match &self.detail {
             Some(d) if d.item.is_none() => vec![Tab::About, Tab::Achievements, Tab::Options],
-            _ => Vec::new(),
+            Some(_) => Vec::new(),
+            None => self.visit_tabs(),
         }
     }
 
@@ -768,16 +773,9 @@ impl App {
                 ),
             ],
             Page::Downloads => vec![b("Check for updates", Action::CheckUpdates)],
-            Page::Friends if self.friend.is_some() => {
-                let name = self.friend.as_ref().map(|(f, _)| f.name.as_str()).unwrap_or_default();
-                let mut bar = vec![b("← All friends", Action::AllFriends)];
-                if let Ok(url) = gog_core::api::Api::profile_url(name) {
-                    bar.push(b("Profile on gog.com", Action::Link(url)));
-                }
-                bar.push(b("Refresh", Action::Refresh));
-                bar
-            }
-            Page::Wishlist | Page::Friends => vec![b("Refresh", Action::Refresh)],
+            Page::Friends if self.social.open.is_some() => self.visit_bar(),
+            Page::Friends => self.friends_bar(),
+            Page::Wishlist => vec![b("Refresh", Action::Refresh)],
             Page::Settings => Vec::new(),
         }
     }
@@ -1265,6 +1263,7 @@ impl App {
                     .ok_or("This is not the address GOG shows after signing in")?;
                 self.send(Request::LoginCode(code));
             }
+            Apply::AddFriend => self.find_user(value)?,
         }
         Ok(())
     }
@@ -1280,9 +1279,7 @@ impl App {
             Event::User(user) => {
                 if user.is_none() {
                     self.wishlist = Load::Idle;
-                    self.friends = Load::Idle;
-                    self.friend = None;
-                    self.profiles.clear();
+                    self.social = Social::default();
                     self.achievements.clear();
                 }
                 self.user = user;
@@ -1341,14 +1338,18 @@ impl App {
             Event::Achievements(id, list) => {
                 self.achievements.insert(id, list.into());
             }
-            Event::Friends(list) => {
-                self.friends = list.into();
+            Event::Circle(circle) => self.on_circle(circle),
+            Event::Presence(online) => self.on_presence(online),
+            Event::Rooms(rooms) => self.on_rooms(rooms),
+            Event::Profile(name, p) => self.on_profile(&name, *p),
+            Event::FriendGames(id, games) => {
+                self.social.games.insert(id, games.into());
                 self.clamp();
             }
-            Event::Profile(id, p) => {
-                self.profiles.insert(id, p.into());
-                self.clamp();
-            }
+            Event::Messages { friend, older, answer } => self.on_messages(&friend, older, answer),
+            Event::Said { friend, room, answer } => self.on_said(friend, room, answer),
+            Event::Live(live) => self.on_live(live),
+            Event::News(news) => self.on_news(news),
             Event::Image(key, w, h, picture) => self.images.insert(key, w, h, picture),
             Event::InstallInfo(id, platform, language, info) => {
                 for o in &mut self.overlays {
@@ -1415,8 +1416,15 @@ impl App {
                 self.overlays.push(Overlay::Text { title, body, scroll: usize::MAX });
             }
             Event::Toast(level, text) => self.toast(level, text),
-            Event::Suspend(ack) => self.terminal.suspend = Some(ack),
-            Event::Resume => self.terminal.resume = true,
+            Event::Suspend(ack) => {
+                self.social.away = true;
+                self.terminal.suspend = Some(ack);
+            }
+            Event::Resume => {
+                self.social.away = false;
+                self.terminal.resume = true;
+                self.see();
+            }
         }
     }
 
@@ -1428,8 +1436,9 @@ impl App {
     }
 
     /// Take the page for phones away as soon as its dialog is gone, no matter
-    /// how it was closed.
+    /// how it was closed. The clock of the chat works the same way.
     pub fn tidy(&mut self) {
+        self.start_poll();
         if self.phone && self.remote_login().is_none() {
             self.phone = false;
             self.send(Request::Phone(false));
@@ -1444,7 +1453,8 @@ impl App {
 
     /// Next moment at which something changes without an event.
     pub fn deadline(&self) -> Option<Instant> {
-        self.toasts.iter().map(|t| t.until).chain(self.store.due).min()
+        let toasts = self.toasts.iter().map(|t| t.until);
+        toasts.chain(self.store.due).chain(self.poll_due()).min()
     }
 
     pub fn on_tick(&mut self) {
@@ -1453,6 +1463,7 @@ impl App {
         if self.store.due.is_some_and(|d| d <= now) {
             self.search_store();
         }
+        self.poll(now);
     }
 
     // Store -----------------------------------------------------------------------
@@ -1496,7 +1507,7 @@ impl App {
         self.page = page;
         self.detail = None;
         self.trail.clear();
-        self.friend = None;
+        self.all_friends();
         self.typing = false;
         if page == Page::Settings {
             self.outputs = display::outputs();
@@ -1507,26 +1518,10 @@ impl App {
                 self.wishlist = Load::Loading;
                 self.send(Request::Wishlist);
             }
-            Page::Friends if self.user.is_some() && !matches!(self.friends, Load::Ready(_)) => {
-                self.friends = Load::Loading;
-                self.send(Request::Friends);
-            }
+            Page::Friends => self.load_friends(),
             _ => {}
         }
         self.clamp();
-    }
-
-    pub fn friend_games(&self) -> &[PlayedGame] {
-        let Some((friend, _)) = &self.friend else { return &[] };
-        let profile = self.profiles.get(&friend.id).and_then(Load::ready);
-        profile.and_then(Option::as_ref).map_or(&[], |p| &p.games)
-    }
-
-    fn load_profile(&mut self, friend: &Friend) {
-        if !matches!(self.profiles.get(&friend.id), Some(Load::Ready(_) | Load::Loading)) {
-            self.profiles.insert(friend.id.clone(), Load::Loading);
-            self.send(Request::Profile(friend.clone()));
-        }
     }
 
     fn open(&mut self, id: String) {
@@ -1578,7 +1573,7 @@ impl App {
     fn set_tab(&mut self, n: usize) {
         let Some(tab) = self.tabs().get(n).copied() else { return };
         let signed_in = self.user.is_some();
-        let Some(d) = &mut self.detail else { return };
+        let Some(d) = &mut self.detail else { return self.set_visit_tab(n) };
         d.tab = tab;
         d.view.scroll = 0;
         d.view.item = 0;
@@ -1594,8 +1589,19 @@ impl App {
     }
 
     pub fn tab_index(&self) -> usize {
-        let tab = self.detail.as_ref().map(|d| d.tab);
+        let tab = match (&self.detail, &self.social.open) {
+            (Some(d), _) => Some(d.tab),
+            (None, visit) => visit.as_ref().map(|v| v.tab),
+        };
         self.tabs().iter().position(|t| Some(*t) == tab).unwrap_or(0)
+    }
+
+    /// Whether the body is a text to scroll through.
+    fn is_text(&self) -> bool {
+        match (&self.detail, &self.social.open) {
+            (Some(_), _) => self.body_len() == 0,
+            (None, visit) => visit.as_ref().is_some_and(|v| v.tab == Tab::Profile),
+        }
     }
 
     fn step(&mut self, code: KeyCode) {
@@ -1605,7 +1611,8 @@ impl App {
         let tab = self.tab_index();
         let columns = if self.is_grid() { self.columns.max(1) } else { 1 };
         let jump = self.page_rows.max(1) * columns;
-        let text = self.detail.is_some() && len == 0;
+        let text = self.is_text();
+        let chat = self.chatting().is_some();
         let scroll_max = self.scroll_max;
         // The next link in a direction, if it is on the screen.
         let (scroll, link) = (self.view().scroll, self.view().link);
@@ -1646,7 +1653,7 @@ impl App {
             (Zone::Tabs, KeyCode::Left) => v.zone = Zone::Side,
             (Zone::Tabs, KeyCode::Right) => self.set_tab(tab + 1),
             (Zone::Tabs, KeyCode::Up) => v.zone = Zone::Bar,
-            (Zone::Tabs, KeyCode::Down) if len > 0 || scroll_max > 0 || links => {
+            (Zone::Tabs, KeyCode::Down) if len > 0 || scroll_max > 0 || links || chat => {
                 v.zone = Zone::Body
             }
 
@@ -1690,8 +1697,8 @@ impl App {
         if self.detail.is_some() {
             self.detail = self.trail.pop();
             self.clamp();
-        } else if self.friend.is_some() {
-            self.friend = None;
+        } else if self.social.open.is_some() {
+            self.leave_visit();
         } else if self.has_search() && !self.search_input().text().is_empty() {
             self.search_input().clear();
             self.searched(true);
@@ -1727,6 +1734,10 @@ impl App {
         } else if self.typing {
             self.search_input().insert(text);
             self.searched(false);
+        } else if self.writing()
+            && let Some(input) = self.chat_input()
+        {
+            input.insert(&text.trim_end().replace(['\r', '\n', '\t'], " "));
         }
     }
 
@@ -1765,6 +1776,9 @@ impl App {
                 }
             }
             return;
+        }
+        if self.writing() {
+            return self.chat_key(&key);
         }
         match key.code {
             KeyCode::Enter => {
@@ -1965,8 +1979,11 @@ impl App {
                     }
                     return;
                 }
+                if self.chatting().is_some() {
+                    return self.chat_scroll(if code == KeyCode::Up { 3 } else { -3 });
+                }
                 // The wheel moves the content, never the focus out of it.
-                let text = self.detail.is_some() && self.body_len() == 0;
+                let text = self.is_text();
                 let columns = if self.is_grid() { self.columns } else { 1 };
                 let top = if text { self.view().scroll == 0 } else { self.view().item < columns };
                 if code == KeyCode::Up && top {
@@ -2020,6 +2037,9 @@ impl App {
             Hit::Tab(n) => {
                 self.view_mut().zone = Zone::Tabs;
                 self.set_tab(n);
+                if self.chatting().is_some() {
+                    self.view_mut().zone = Zone::Body;
+                }
             }
             Hit::Item(n) => {
                 self.typing = false;
@@ -2048,11 +2068,12 @@ impl App {
                 self.view_mut().zone = Zone::Body;
             }
             Action::Open(id) => self.open(id),
-            Action::Friend(friend) => {
-                self.load_profile(&friend);
-                self.friend = Some((friend, View::default()));
-            }
-            Action::AllFriends => self.friend = None,
+            Action::Friend(user) => self.visit(user, Tab::Profile),
+            Action::Chat(user) => self.visit(user, Tab::Chat),
+            Action::AllFriends => self.all_friends(),
+            Action::AddFriend => self.ask_name(),
+            Action::Bond(user, bond) => self.send(Request::Bond(user, bond)),
+            Action::AskRemove(user) => self.ask_remove(user),
             Action::Search => {
                 if self.detail.is_some() || !self.has_search() {
                     let page = if self.page == Page::Store { Page::Store } else { Page::Library };
@@ -2312,13 +2333,8 @@ impl App {
         match self.page {
             Page::Store => self.load_store(),
             Page::Wishlist => self.send(Request::Wishlist),
-            Page::Friends => match self.friend.clone() {
-                Some((friend, _)) => {
-                    self.profiles.remove(&friend.id);
-                    self.load_profile(&friend);
-                }
-                None => self.send(Request::Friends),
-            },
+            Page::Friends if self.social.open.is_some() => self.refresh_visit(),
+            Page::Friends => self.send(Request::Friends),
             Page::Downloads => self.act(Action::CheckUpdates),
             Page::Library | Page::Settings => self.send(Request::Refresh),
         }
@@ -2487,6 +2503,9 @@ m               menu of the selected game
 r               reload
 ?               this help
 q               quit
+
+In a chat, all keys go to the message. Enter sends it, the arrow keys and
+Page Up/Down scroll, Esc leaves the input field.
 
 Mouse           click to open, right click for the game menu, wheel to scroll
 

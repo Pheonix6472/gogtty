@@ -280,7 +280,13 @@ fn linux_console() {
     t.sees("Achievements");
     t.press(&["2"]);
     t.sees("EUR ");
-    t.press(&["6"]);
+    t.press(&["5"]);
+    t.sees("Plays Lanternfall");
+    t.click("Marlow_77");
+    t.sees("On GOG since");
+    t.click("Chat");
+    t.sees("The mirror room");
+    t.press(&[ESC, "6"]);
     t.sees("Install folder");
     let screen = t.screen.lock().unwrap();
     let raw = String::from_utf8_lossy(&screen.raw);
@@ -531,30 +537,120 @@ fn whole_life_of_a_game() {
     t.exits();
 }
 
-/// The console path with a stand-in for gamescope: the UI lets go of the
-/// terminal, the game runs, the UI comes back.
 #[test]
-fn friends_and_their_games() {
-    let mut t = Tui::start(&["--demo"], (120, 40), &[]);
+fn friends_and_their_profiles() {
+    let mut t = Tui::start(&["--demo"], (120, 44), &[]);
+    t.sees("Library  23");
+    // One request and two unread messages.
+    t.until("badge", |s| s.lines().any(|l| l.contains("Friends") && l.contains('3')));
+    t.keys("5");
+    t.sees("Friend requests");
+    t.sees("Plays Lanternfall, Chapter 3");
+    t.press(&[DOWN, DOWN, ENTER]);
+    t.sees("On GOG since");
+    t.sees("Friends since 17 February 2024");
+    t.sees("Recently played");
+    t.sees("Earned 4 achievements in");
+    // The text is reached from the tabs, its first link opens a game.
+    t.press(&[DOWN, ENTER]);
+    t.until("a game", |s| s.contains("Buy for") || s.contains("Achievements"));
+    t.keys(ESC);
+    t.sees("Recently played");
+    t.click("Games");
+    t.sees("in your library");
+    t.press(&[DOWN, DOWN, ENTER]);
+    t.until("a game", |s| s.contains("Time to beat"));
+    t.keys(ESC);
+    t.sees("in your library");
+    // To a friend of the friend and back.
+    t.press(&[UP, UP, RIGHT]);
+    t.sees("friend of yours");
+    t.press(&[DOWN, ENTER]);
+    t.sees("pixelwitch   ● Offline");
+    t.keys(ESC);
+    t.sees("Marlow_77   ● Plays Lanternfall");
+}
+
+#[test]
+fn friend_requests() {
+    let mut t = Tui::start(&["--demo"], (120, 44), &[]);
     t.sees("Library  23");
     t.keys("5");
-    t.sees("Marlow_77");
-    t.press(&[DOWN, UP, ENTER]);
-    t.sees("in your library");
-    t.sees("Profile on gog.com");
-    // Into a game and back to the same place.
+    t.sees("Friend requests");
+    t.press(&[ENTER]);
+    t.sees("Accept request");
+    t.sees("On GOG since");
+    // The first button accepts.
+    t.press(&[ENTER]);
+    t.sees("You and NightHeron are friends now");
+    t.sees("Remove friend…");
+    t.press(&[ESC]);
+    t.sees("Friends  5");
+    t.loses("Friend requests");
+    // The profile comes first, then the request.
+    t.click("Add friend");
+    t.sees("You see the profile before");
+    t.press(&["a", " ", "b", ENTER]);
+    t.sees("not a GOG user name");
+    t.keys("\x15");
+    t.keys("\x1b[200~https://www.gog.com/u/MOONWHALE\x1b[201~");
+    t.press(&[ENTER]);
+    t.sees("On GOG since");
+    t.sees("moonwhale");
+    t.press(&[ENTER]);
+    t.sees("Request sent");
+    t.press(&[ESC]);
+    t.sees("Has not answered yet");
+    t.click("Add friend");
+    t.press(&["n", "o", "b", "o", "d", "y", ENTER]);
+    t.sees("There is no GOG user called nobody");
+    t.press(&[ESC]);
+    t.sees("Waiting for an answer");
+    // The safe answer is selected when removing somebody.
+    t.click("SaltyCaptain");
+    t.click("Remove friend…");
+    t.sees("Remove SaltyCaptain?");
+    t.press(&[ENTER]);
+    t.loses("Remove SaltyCaptain?");
+    t.click("Remove friend…");
+    t.press(&[UP, ENTER]);
+    t.sees("no longer your friend");
+    t.sees("Add friend");
+    t.press(&[ESC]);
+    t.sees("Friends  4");
+}
+
+#[test]
+fn chat_in_the_demo() {
+    let mut t = Tui::start(&["--demo"], (100, 30), &[]);
+    t.sees("Library  23");
+    t.keys("5");
+    t.sees("2 new");
+    // Somebody with unread messages opens as a chat.
     t.press(&[DOWN, ENTER]);
-    t.sees("About");
-    t.keys(ESC);
-    t.sees("in your library");
-    t.keys(ESC);
-    t.sees("pixelwitch");
-    t.loses("in your library");
-    // The last friend hides their games.
-    t.press(&[DOWN, DOWN, DOWN, ENTER]);
-    t.sees("hides their games");
-    t.click("All friends");
-    t.sees("pixelwitch");
+    t.sees("It is lovely.");
+    // Keys that are shortcuts elsewhere are text here.
+    for key in ["q", "1", "?", "r", "/", " ", "ä"] {
+        t.keys(key);
+    }
+    t.keys("\x1b[200~two\nlines\x1b[201~");
+    t.sees("> q1?r/ ätwo lines");
+    assert!(!t.text().contains("Quit gogtty?"));
+    t.press(&[ENTER]);
+    t.until("sent", |s| s.contains("  q1?r/ ätwo lines") && s.contains("Message to pixelwitch"));
+    // The answer comes by itself. Elsewhere it is a note and a badge.
+    t.sees("Ha, same here!");
+    t.press(&["y", "o", ENTER, ESC]);
+    std::thread::sleep(Duration::from_millis(100));
+    t.press(&["1"]);
+    t.sees("Library  23");
+    t.sees("pixelwitch: Sounds good.");
+    t.keys("5");
+    t.sees(" new");
+    t.press(&[ENTER]);
+    t.sees("  yo");
+    t.press(&[ESC, ESC]);
+    t.loses(" new ");
 }
 
 /// What a phone does with the page behind the QR code.
@@ -590,6 +686,117 @@ fn phone_signs_in(screen: &str) {
     assert!(std::net::TcpStream::connect(host).is_err());
 }
 
+/// The real backend against the stand-in server, with live news.
+#[test]
+fn chat_with_the_server() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = mock::Mock::new();
+    let base = rt.block_on(server.clone().serve(0));
+    let dir = tempfile::tempdir().unwrap();
+    let env = fresh_user(dir.path(), &base);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut t = Tui::start(&[], (120, 40), &env);
+    t.sees("Welcome");
+    t.press(&[ENTER, DOWN, ENTER]);
+    t.sees("Scan the code with a phone");
+    t.keys("\x1b[200~https://embed.gog.com/on_login_success?origin=client&code=good-code\x1b[201~");
+    t.press(&[ENTER]);
+    t.sees("signed in as");
+    t.press(&[ENTER, ENTER]);
+    t.sees("missing");
+    t.press(&[DOWN, ENTER, ENTER]);
+    t.sees("Mock Quest");
+    let posts = || server.lock().social.posts;
+
+    t.keys("5");
+    t.sees("Eve");
+    t.sees("Plays Mock Quest, Level 2");
+    t.sees("1 new");
+    t.click("Ada");
+    t.sees("Old message 60");
+    t.until("marked as read", |_| server.lock().social.unread == 0);
+    // Older messages arrive while scrolling up.
+    for _ in 0..12 {
+        t.keys("\x1b[5~");
+    }
+    t.until("the first message", |s| s.lines().any(|l| l.trim_end().ends_with("Old message 1")));
+    t.press(&["H", "i", ENTER]);
+    t.until("sent", |s| posts() == 1 && s.contains("  Hi"));
+    server.ada_says("Hello from the other side");
+    t.sees("Hello from the other side");
+    t.until("read again", |_| server.lock().social.unread == 0);
+
+    // Text that could not be sent goes back into the field.
+    server.lock().social.broken = true;
+    t.press(&["o", "h", ENTER]);
+    t.sees("Not sent: ");
+    t.sees("> oh");
+    assert_eq!(posts(), 2, "never sent twice");
+
+    // News while another page is open.
+    t.press(&[ESC]);
+    std::thread::sleep(Duration::from_millis(100));
+    t.press(&["1"]);
+    t.sees("Mock Racer");
+    server.ada_says("Are you \u{1b}[31mthere?");
+    t.sees("Ada: Are you [31mthere?");
+
+    // A stranger, found by name. The request really reaches the server.
+    t.keys("5");
+    t.click("Add friend");
+    t.press(&["b", "o", "b", ENTER]);
+    t.sees("+ Add friend");
+    t.press(&[ENTER]);
+    t.sees("Friend request sent to Bob");
+    assert_eq!(server.lock().social.sent, ["9"]);
+    t.press(&[ESC]);
+    t.click("Eve");
+    t.click("Decline");
+    t.sees("Request from Eve declined");
+    assert!(server.lock().social.received.is_empty());
+    t.press(&[ESC]);
+    // This one hides everything.
+    t.click("zoe");
+    t.sees("This profile is private");
+    t.click("Games");
+    t.sees("hides their games");
+    t.keys("\x03");
+    t.exits();
+}
+
+/// Without live news, an open chat asks for messages.
+#[test]
+fn chat_without_live_news() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = mock::Mock::new();
+    server.lock().social.deaf = true;
+    let base = rt.block_on(server.clone().serve(0));
+    let dir = tempfile::tempdir().unwrap();
+    let env = fresh_user(dir.path(), &base);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut t = Tui::start(&[], (120, 40), &env);
+    t.sees("Welcome");
+    t.press(&[ENTER, DOWN, ENTER]);
+    t.sees("Scan the code with a phone");
+    t.keys("\x1b[200~https://embed.gog.com/on_login_success?origin=client&code=good-code\x1b[201~");
+    t.press(&[ENTER]);
+    t.sees("signed in as");
+    t.press(&[ENTER, ENTER]);
+    t.sees("missing");
+    t.press(&[DOWN, ENTER, ENTER]);
+    t.sees("Mock Quest");
+    t.keys("5");
+    t.sees("1 new");
+    t.click("Ada");
+    t.sees("Old message 60");
+    t.press(&["H", "i", ENTER]);
+    t.until("sent", |s| s.contains("  Hi") && !s.contains("sending"));
+    server.ada_says("Nobody announced this");
+    t.sees("Nobody announced this");
+}
+
+/// The console path with a stand-in for gamescope: the UI lets go of the
+/// terminal, the game runs, the UI comes back.
 #[test]
 fn console_round_trip() {
     use std::os::unix::fs::PermissionsExt;

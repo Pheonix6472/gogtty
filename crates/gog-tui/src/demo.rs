@@ -1,6 +1,8 @@
 //! Backend with invented games. Nothing leaves the computer and nothing is
 //! written to disk. Used by `gogtty --demo` and by the UI tests.
 
+mod friends;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,8 +11,8 @@ use gog_core::api::StoreSort;
 use gog_core::db::Playtime;
 use gog_core::install::{Action, Task};
 use gog_core::models::{
-    Achievement, Friend, Game, GameDetails, Installed, Platform, PlayedGame, Price, Profile,
-    StoreItem, StorePage, TimeToBeat, User,
+    Achievement, Game, GameDetails, Installed, Platform, Price, StoreItem, StorePage, TimeToBeat,
+    User,
 };
 use gog_core::util;
 use gog_run::launch::GameOptions;
@@ -80,6 +82,7 @@ struct State {
     downloads: Vec<Download>,
     options: HashMap<String, GameOptions>,
     tools: HashSet<&'static str>,
+    social: friends::Social,
 }
 
 #[derive(Clone)]
@@ -289,6 +292,8 @@ impl Demo {
                 self.library();
                 self.tools(None);
                 self.downloads();
+                self.send(Event::Live(true));
+                self.friends();
             }
             Request::Refresh => {
                 self.library();
@@ -300,6 +305,7 @@ impl Demo {
                 self.user();
                 self.library();
                 self.wishlist();
+                self.friends();
                 self.toast(Level::Good, "Signed in as demo_player");
             }
             Request::Logout => {
@@ -375,37 +381,22 @@ impl Demo {
                 });
                 self.send(Event::Achievements(id, Ok(list.collect())));
             }
-            Request::Friends => {
-                let names = ["Marlow_77", "pixelwitch", "SaltyCaptain", "tea.and.dice"];
-                let list = names.iter().map(|n| Friend { id: (*n).into(), name: (*n).into() });
-                self.send(Event::Friends(Ok(list.collect())));
-            }
-            Request::Profile(friend) => {
+            Request::Friends => self.friends(),
+            Request::Bond(user, bond) => self.bond(&user, bond),
+            Request::Profile(name) => {
                 nap(150).await;
-                let owned = library_games().into_iter().map(|g| (g.id, g.title, String::new()));
-                let others = store_items()
-                    .into_iter()
-                    .map(|i| (i.id, i.title, format!("https://www.gog.com/en/game/{}", i.slug)));
-                let mut games: Vec<PlayedGame> = owned
-                    .chain(others)
-                    .map(|(id, title, url)| {
-                        (art::seed(&(friend.name.clone() + &title)), id, title, url)
-                    })
-                    .filter(|(seed, ..)| seed % 3 == 0)
-                    .map(|(seed, id, title, url)| PlayedGame {
-                        id,
-                        title,
-                        url,
-                        seconds: u64::from(seed % 200_000),
-                        last_played: util::now() - i64::from(seed % 400) * 86400,
-                        achievements: (seed % 2 == 0).then_some((seed / 7 % 101) as f32),
-                    })
-                    .collect();
-                games.sort_by_key(|g| -g.last_played);
-                let total = games.len() as u64;
-                let profile = (friend.name != "tea.and.dice").then_some(Profile { games, total });
-                self.send(Event::Profile(friend.id, Ok(profile)));
+                self.profile(name);
             }
+            Request::FriendGames(friend) => {
+                nap(100).await;
+                self.friend_games(friend);
+            }
+            Request::Messages { friend, before, .. } => {
+                nap(60).await;
+                self.messages(friend, before.is_some());
+            }
+            Request::Say { friend, text, .. } => self.say(friend, text).await,
+            Request::Read { room, .. } => self.read(&room),
             Request::Image { key, width, height, canvas } => {
                 let name = match &key {
                     ImageKey::Cover(id, _) => title_of(id),

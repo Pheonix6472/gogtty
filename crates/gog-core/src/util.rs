@@ -107,6 +107,13 @@ pub struct RichText {
     pub links: Vec<String>,
 }
 
+impl RichText {
+    /// The text without the marks of its links.
+    pub fn plain(&self) -> String {
+        self.text.replace([LINK_START, LINK_END], "")
+    }
+}
+
 /// Reduce store HTML to text and links.
 pub fn rich_text(html: &str) -> RichText {
     let mut out = Writer::default();
@@ -220,7 +227,7 @@ fn href(tag: &str) -> Option<String> {
 }
 
 /// Complete secure address of a link on GOG's website.
-fn absolute_link(href: &str) -> Option<String> {
+pub(crate) fn absolute_link(href: &str) -> Option<String> {
     if href.is_empty() || href.starts_with('#') {
         return None;
     }

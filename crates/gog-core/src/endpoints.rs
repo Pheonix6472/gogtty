@@ -14,6 +14,10 @@ pub struct Endpoints {
     pub cloud: String,
     pub remote_config: String,
     pub chat: String,
+    pub users: String,
+    pub presence: String,
+    /// WebSocket for messages and other news.
+    pub pusher: String,
 }
 
 impl Default for Endpoints {
@@ -32,6 +36,9 @@ impl Default for Endpoints {
             cloud: s("https://cloudstorage.gog.com"),
             remote_config: s("https://remote-config.gog.com"),
             chat: s("https://chat.gog.com"),
+            users: s("https://users.gog.com"),
+            presence: s("https://presence.gog.com"),
+            pusher: s("https://notifications-pusher.gog.com"),
         }
     }
 }
@@ -53,6 +60,9 @@ impl Endpoints {
             cloud: p("cloud"),
             remote_config: p("remote-config"),
             chat: p("chat"),
+            users: p("users"),
+            presence: p("presence"),
+            pusher: p("pusher"),
         }
     }
 }

@@ -1,5 +1,7 @@
 //! Draws the state in `app.rs` and records where things can be clicked.
 
+mod friends;
+
 use gog_core::models::{Game, StoreItem};
 use gog_core::util::{LINK_END, LINK_START, RichText, human_duration, human_size, now};
 use qrcode::{EcLevel, QrCode};
@@ -11,13 +13,17 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui_image::Image;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{Action, App, Hit, Load, Overlay, Page, RemoteLogin, Row, Tab, Zone};
+use crate::app::{Action, App, Apply, Hit, Load, Overlay, Page, RemoteLogin, Row, Tab, Zone};
 use crate::art::Picture;
 use crate::msg::{DownloadState, ImageKey, Level};
 use crate::pixels::MARK;
 
 const CARD: u16 = 18;
 const GAP: u16 = 2;
+
+/// At the start of a line for `draw_links`: a headline, and less important text.
+const HEAD: char = '\u{E002}';
+const DIM: char = '\u{E003}';
 
 /// Shorten to `width` cells.
 fn cut(text: &str, width: usize) -> String {
@@ -65,7 +71,9 @@ fn ago(time: i64) -> String {
         0 => "today".into(),
         1 => "yesterday".into(),
         d @ 2..=30 => format!("{d} days ago"),
-        d @ 31..=364 => format!("{} months ago", d / 30),
+        31..=59 => "1 month ago".into(),
+        d @ 60..=364 => format!("{} months ago", d / 30),
+        365..=729 => "1 year ago".into(),
         d => format!("{} years ago", d / 365),
     }
 }
@@ -174,6 +182,8 @@ impl App {
             let main = Rect { x: main.x + 2, width: main.width.saturating_sub(3), ..main };
             if self.detail.is_some() {
                 self.draw_detail(f, main);
+            } else if self.social.open.is_some() {
+                self.draw_visit(f, main);
             } else {
                 self.draw_page(f, main);
             }
@@ -237,6 +247,7 @@ impl App {
                 Page::Library => {
                     self.library.installed.iter().filter(|i| i.update_available.is_some()).count()
                 }
+                Page::Friends => self.social.waiting(),
                 _ => 0,
             };
             let badge = if count > 0 { format!("{count} ") } else { String::new() };
@@ -279,6 +290,20 @@ impl App {
         let zone = self.view().zone;
         let hints: &[(&str, &str, Action)] = if self.typing {
             &[("Enter", "show results", Action::None), ("Esc", "clear", Action::None)]
+        } else if self.writing() {
+            &[
+                ("Enter", "send", Action::None),
+                ("▲▼", "scroll", Action::None),
+                ("Esc", "leave", Action::None),
+                ("F1", "keys", Action::Help),
+            ]
+        } else if self.detail.is_none() && self.social.open.is_some() {
+            &[
+                ("Enter", "select", Action::None),
+                ("Esc", "back", Action::None),
+                ("r", "reload", Action::Refresh),
+                ("?", "keys", Action::Help),
+            ]
         } else if self.detail.is_some() {
             &[
                 ("Enter", "select", Action::None),
@@ -324,15 +349,11 @@ impl App {
             Page::Library => Some(self.shown_games().len()),
             Page::Store if self.store.total > 0 => Some(self.store.total as usize),
             Page::Wishlist => self.wishlist.ready().map(Vec::len),
-            Page::Friends if self.friend.is_some() => None,
-            Page::Friends => self.friends.ready().map(Vec::len),
+            Page::Friends => self.social.circle.ready().map(|c| c.friends.len()),
             _ => None,
         };
         let t = &self.theme;
         let mut title = vec![Span::styled(self.page.label(), Style::new().fg(t.text).bold())];
-        if let Some((friend, _)) = &self.friend {
-            title.push(Span::styled(format!("  {}", friend.name), Style::new().fg(t.accent)));
-        }
         if let Some(n) = count {
             title.push(Span::styled(format!("  {n}"), Style::new().fg(t.dim)));
         }
@@ -348,7 +369,6 @@ impl App {
             Page::Store => self.draw_store(f, body),
             Page::Wishlist => self.draw_wishlist(f, body),
             Page::Downloads => self.draw_downloads(f, body),
-            Page::Friends if self.friend.is_some() => self.draw_friend(f, body),
             Page::Friends => self.draw_friends(f, body),
             Page::Settings => {
                 let rows = self.setting_rows();
@@ -665,19 +685,18 @@ impl App {
         }
     }
 
-    /// A picture of `width` x `height` cells, or a text card. `area` may be
-    /// smaller at the edge of the screen.
-    fn draw_cover(
+    /// A picture of `width` x `height` cells. `area` may be smaller at the edge
+    /// of the screen. Returns whether the picture is there.
+    fn draw_picture(
         &mut self,
         f: &mut Frame,
         area: Rect,
         width: u16,
         height: u16,
         key: &ImageKey,
-        title: &str,
-    ) {
+    ) -> bool {
         if area.is_empty() {
-            return;
+            return true;
         }
         let tx = self.sender();
         if self.settings.images
@@ -703,6 +722,22 @@ impl App {
                     }
                 }
             }
+            return true;
+        }
+        false
+    }
+
+    /// A picture, or a card with the title as long as there is none.
+    fn draw_cover(
+        &mut self,
+        f: &mut Frame,
+        area: Rect,
+        width: u16,
+        height: u16,
+        key: &ImageKey,
+        title: &str,
+    ) {
+        if self.draw_picture(f, area, width, height, key) {
             return;
         }
         let t = &self.theme;
@@ -806,124 +841,6 @@ impl App {
             }
             let (l, r) = line(2, Line::styled(facts.join("   "), Style::new().fg(t.dim)));
             f.render_widget(l, r);
-            self.hit(rect, Hit::Item(n));
-        }
-    }
-
-    fn draw_friends(&mut self, f: &mut Frame, area: Rect) {
-        let names: Vec<String> = match &self.friends {
-            _ if self.user.is_none() => {
-                return self.message(
-                    f,
-                    area,
-                    "You are not signed in",
-                    "Go to Settings to sign in to GOG.",
-                );
-            }
-            Load::Idle | Load::Loading => return self.message(f, area, "Loading…", ""),
-            Load::Failed(e) => return self.message(f, area, "Friends could not be loaded", e),
-            Load::Ready(l) if l.is_empty() => {
-                return self.message(f, area, "No friends yet", "You can add friends on gog.com.");
-            }
-            Load::Ready(l) => l.iter().map(|f| f.name.clone()).collect(),
-        };
-        let rows = usize::from(area.height);
-        self.page_rows = rows;
-        let item = self.view().item;
-        let scroll = &mut self.view_mut().scroll;
-        *scroll = (*scroll).clamp((item + 1).saturating_sub(rows), item);
-        let first = *scroll;
-        let focus = self.focused(Zone::Body);
-        for (n, name) in names.into_iter().enumerate().skip(first).take(rows) {
-            let t = &self.theme;
-            let rect = at(area.x, area.y + (n - first) as u16, area.width, 1, area);
-            let mut line = Line::from(vec![
-                Span::styled("  ● ", Style::new().fg(t.card(&name))),
-                Span::raw(name),
-            ]);
-            if n == item && focus {
-                line = line.style(Style::new().bg(t.raised).bold());
-            }
-            f.render_widget(line, rect);
-            self.hit(rect, Hit::Item(n));
-        }
-    }
-
-    /// What a friend plays.
-    fn draw_friend(&mut self, f: &mut Frame, area: Rect) {
-        let Some((friend, _)) = &self.friend else { return };
-        let profile = match self.profiles.get(&friend.id) {
-            None | Some(Load::Idle | Load::Loading) => {
-                return self.message(f, area, "Loading…", "");
-            }
-            Some(Load::Failed(e)) => {
-                return self.message(f, area, "The profile could not be loaded", e);
-            }
-            Some(Load::Ready(None)) => {
-                return self.message(
-                    f,
-                    area,
-                    "No games to see here",
-                    "Your friend hides their games in the privacy settings of GOG. \
-                     The page on gog.com may show more once you are signed in there.",
-                );
-            }
-            Some(Load::Ready(Some(p))) if p.games.is_empty() => {
-                return self.message(f, area, "No games to show", "");
-            }
-            Some(Load::Ready(Some(p))) => p.clone(),
-        };
-        let common = profile.games.iter().filter(|g| self.game(&g.id).is_some()).count();
-        let shown = profile.games.len();
-        let t = &self.theme;
-        let mut facts = format!("{} games", profile.total);
-        if profile.total > shown as u64 {
-            facts += &format!(", the last {shown} played are shown");
-        }
-        let dim = Style::new().fg(t.dim);
-        let head = Line::from(vec![
-            Span::styled(facts, dim),
-            Span::styled("   ● ", Style::new().fg(t.good)),
-            Span::styled(format!("{common} in your library"), dim),
-        ]);
-        f.render_widget(head, at(area.x, area.y, area.width, 1, area));
-        let area = at(area.x, area.y + 2, area.width, area.height.saturating_sub(2), area);
-        let rows = usize::from(area.height).max(1);
-        self.page_rows = rows;
-        let item = self.view().item;
-        let scroll = &mut self.view_mut().scroll;
-        *scroll = (*scroll).clamp((item + 1).saturating_sub(rows), item);
-        let first = *scroll;
-        let focus = self.focused(Zone::Body);
-        // Columns that do not fit are left out.
-        let wide = area.width >= 84;
-        let title_width = usize::from(area.width).saturating_sub(if wide { 54 } else { 22 });
-        for (n, g) in profile.games.iter().enumerate().skip(first).take(rows) {
-            let t = &self.theme;
-            let rect = at(area.x, area.y + (n - first) as u16, area.width, 1, area);
-            let mine = self.game(&g.id).is_some();
-            let title = cut(&g.title, title_width.saturating_sub(2));
-            let gap = title_width.saturating_sub(title.width());
-            let played = match g.seconds {
-                0 => "not played".into(),
-                s => human_duration(s),
-            };
-            let dim = Style::new().fg(t.dim);
-            let mut line = vec![
-                Span::styled(if mine { " ● " } else { "   " }, Style::new().fg(t.good)),
-                Span::raw(title + &" ".repeat(gap)),
-                Span::styled(format!("{played:>12}"), dim),
-            ];
-            if wide {
-                let last = if g.last_played == 0 { String::new() } else { ago(g.last_played) };
-                let done = g.achievements.map_or(String::new(), |p| format!("{p:.0}% achieved"));
-                line.push(Span::styled(format!("{last:>17}{done:>18}"), dim));
-            }
-            let mut line = Line::from(line);
-            if n == item && focus {
-                line = line.style(Style::new().bg(t.raised).bold());
-            }
-            f.render_widget(line, rect);
             self.hit(rect, Hit::Item(n));
         }
     }
@@ -1039,25 +956,8 @@ impl App {
         if with_cover {
             y = y.max(area.y + cover_h + 2);
         }
-        let tabs = self.tabs();
-        if !tabs.is_empty() {
-            let focus = self.focused(Zone::Tabs);
-            let mut x = area.x;
-            for (n, tab_n) in tabs.into_iter().enumerate() {
-                let t = &self.theme;
-                let style = match (tab_n == tab, focus) {
-                    (true, true) => Style::new().bg(t.accent).fg(t.on_accent).bold(),
-                    (true, false) => Style::new()
-                        .fg(t.accent)
-                        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-                    _ => Style::new().fg(t.dim),
-                };
-                let text = format!(" {} ", tab_n.label());
-                let rect = at(x, y, text.width() as u16, 1, area);
-                f.render_widget(Span::styled(text, style), rect);
-                self.hit(rect, Hit::Tab(n));
-                x += rect.width + 2;
-            }
+        if !self.tabs().is_empty() {
+            self.draw_tabs(f, at(area.x, y, area.width, 1, area));
             y += 2;
         }
         let body = at(area.x, y, area.width, area.bottom().saturating_sub(y), area);
@@ -1075,6 +975,29 @@ impl App {
                 _ => self.message(f, body, "Loading…", ""),
             },
             Tab::Achievements => self.draw_achievements(f, body, &id),
+            // These belong to the page of a user.
+            Tab::Profile | Tab::Games | Tab::Circle | Tab::Chat => {}
+        }
+    }
+
+    fn draw_tabs(&mut self, f: &mut Frame, area: Rect) {
+        let focus = self.focused(Zone::Tabs);
+        let current = self.tab_index();
+        let mut x = area.x;
+        for (n, tab) in self.tabs().into_iter().enumerate() {
+            let t = &self.theme;
+            let style = match (n == current, focus) {
+                (true, true) => Style::new().bg(t.accent).fg(t.on_accent).bold(),
+                (true, false) => {
+                    Style::new().fg(t.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                }
+                _ => Style::new().fg(t.dim),
+            };
+            let text = format!(" {} ", tab.label());
+            let rect = at(x, area.y, text.width() as u16, 1, area);
+            f.render_widget(Span::styled(text, style), rect);
+            self.hit(rect, Hit::Tab(n));
+            x += rect.width + 2;
         }
     }
 
@@ -1212,8 +1135,10 @@ impl App {
     ) -> Vec<Line<'static>> {
         // Pieces of text with the number of their link.
         let mut lines: Vec<Vec<(String, Option<usize>)>> = Vec::new();
+        let mut marks: Vec<Option<char>> = Vec::new();
         let (mut count, mut open) = (0, false);
         for line in wrap(&rich.text, width) {
+            marks.push(line.chars().next().filter(|c| [HEAD, DIM].contains(c)));
             let mut parts = vec![(String::new(), open.then(|| count - 1))];
             for c in line.chars() {
                 match c {
@@ -1226,6 +1151,7 @@ impl App {
                         open = false;
                         parts.push((String::new(), None));
                     }
+                    HEAD | DIM => {}
                     c => {
                         if let Some(p) = parts.last_mut() {
                             p.0.push(c);
@@ -1253,13 +1179,15 @@ impl App {
 
         let focus = self.focused(Zone::Body);
         let mut drawn = Vec::new();
-        for (n, parts) in lines.into_iter().enumerate() {
+        for (n, (parts, mark)) in lines.into_iter().zip(marks).enumerate() {
             let mut x = area.x;
             let mut spans = Vec::new();
             for (text, target) in parts {
                 let cells = text.width() as u16;
                 let t = &self.theme;
                 let style = match target {
+                    None if mark == Some(HEAD) => Style::new().fg(t.accent).bold(),
+                    None if mark == Some(DIM) => Style::new().fg(t.dim),
                     None => Style::new(),
                     Some(_) if focus && target == link => {
                         Style::new().bg(t.accent).fg(t.on_accent).bold()
@@ -1443,7 +1371,7 @@ impl App {
                     let list = at(inner.x, inner.y + lead, inner.width, rest, inner);
                     self.choices(f, list, &items, m.sel, active);
                 }
-                Overlay::Prompt { title, hint, input, remote, .. } => {
+                Overlay::Prompt { title, hint, input, remote, apply } => {
                     let width = 76.min(area.width - 4);
                     let mut code = Vec::new();
                     let hint = match remote {
@@ -1504,7 +1432,10 @@ impl App {
                     if active {
                         f.set_cursor_position((field.x + 1 + cursor as u16, field.y));
                     }
-                    let keys = "Enter save   Esc cancel";
+                    let keys = match apply {
+                        Apply::AddFriend => "Enter search   Esc cancel",
+                        _ => "Enter save   Esc cancel",
+                    };
                     f.render_widget(
                         Span::styled(keys, Style::new().fg(t.dim)),
                         at(inner.x, field.y + 2, inner.width, 1, inner),
@@ -1717,5 +1648,7 @@ mod tests {
         assert_eq!(bar(10, 5, 10), ("█████".into(), "░░░░░".into()));
         assert_eq!(bar(4, 1, 0).0, "");
         assert_eq!(ago(0), "never");
+        assert_eq!(ago(now() - 40 * 86400), "1 month ago");
+        assert_eq!(ago(now() - 800 * 86400), "2 years ago");
     }
 }

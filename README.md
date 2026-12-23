@@ -41,9 +41,16 @@ It is not affiliated with or endorsed by GOG sp. z o.o.
 
 - Store with search, prices, wishlist and GOG's own checkout page
 - Time to beat: main story, with sides, 100%
-- Friends with the games they play, their playtime and achievements, if their
-  GOG profile shows them
 - Links in descriptions open the linked game or page
+
+**Friends**
+
+- Chat with friends, with new messages and a counter for unread ones as they
+  arrive
+- Find people by their GOG name, send, accept and decline friend requests
+- Profiles like on gog.com: picture, numbers, recently played games,
+  achievements, activity, games and friends, as far as they are visible
+- Who is online and what they play
 
 **Feel at home in the terminal**
 
@@ -120,6 +127,7 @@ tools for Windows games (about 600 MB).
 | `r` | reload |
 | `?` | all keys |
 | `q` | quit |
+| in a chat | all keys go to the message, Enter sends it, Esc leaves the field |
 | **Super+Q** | close a game or a GOG page, press again to force it |
 
 Super+Q works in gamescope, which means always on a console. On a desktop, your
@@ -160,6 +168,9 @@ under Options.
   code on, never a password. The connection to it is not encrypted.
 - You sign in on GOG's own page. gogtty never sees your password or card
   number. It stores a login token that only your user can read.
+- While you are signed in, gogtty stays connected to GOG to receive messages and
+  friend requests. It does not report you as online to GOG. Messages are not
+  stored on your computer.
 - The purchase happens on GOG's own checkout page. gogtty opens it and reloads
   your library afterwards. The browser window keeps its own cookies, so that you
   do not have to sign in for every purchase. Signing out deletes them.
@@ -191,7 +202,7 @@ under Options.
 ## Limits
 
 - GOG has no official API for clients. Things can break when GOG changes them.
-- There is no chat with friends.
+- The chat is for text between two people. Groups are not shown.
 - Native Linux versions have no cloud saves and no achievements.
 - The bonus content and offline installers of a game are not offered.
 

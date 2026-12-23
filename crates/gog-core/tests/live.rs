@@ -76,6 +76,37 @@ async fn store() {
     assert!(items[0].price.is_some());
 }
 
+/// Reads a profile without an account. Set GOGTTY_TEST_PROFILE to the name of
+/// a public one to check more than the head of the page.
+#[tokio::test]
+#[ignore = "network"]
+async fn profile_page() {
+    let (_dir, _paths, api) = api();
+    let name = std::env::var("GOGTTY_TEST_PROFILE").unwrap_or_else(|_| "GOG.com".into());
+    let url = format!("{}/u/{name}", api.endpoints.embed);
+    let html = api.http.get(url).send().await.unwrap().text().await.unwrap();
+    let p = gog_core::social::parse_profile(&html, "").unwrap();
+    println!("{p:#?}");
+    assert_eq!(p.user.name, name);
+    assert!(p.user.avatar.is_some() && p.since.len() == 10 && p.stats.games.is_some());
+    if !p.hidden {
+        assert!(!p.recent.is_empty() && !p.friends.is_empty() && !p.activities.is_empty());
+    }
+}
+
+/// The server for live news understands us well enough to refuse a wrong token.
+#[tokio::test]
+#[ignore = "network"]
+async fn live_news_refuse_strangers() {
+    let token: gog_core::auth::Token = serde_json::from_value(serde_json::json!({
+        "access_token": "wrong", "refresh_token": "wrong", "user_id": "1", "expires_in": 3600,
+        "expires_at": 0}))
+    .unwrap();
+    let refused = gog_core::pusher::Pusher::connect(&Endpoints::default(), &token).await.err();
+    println!("{refused:?}");
+    assert!(matches!(refused, Some(gog_core::Error::Http { status: 401 | 403, .. })));
+}
+
 #[tokio::test]
 #[ignore = "network"]
 async fn manifests() {

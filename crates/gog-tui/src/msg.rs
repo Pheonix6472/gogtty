@@ -1,12 +1,15 @@
 //! Messages between the UI and the backend.
 
+use std::collections::HashMap;
+
 use gog_core::api::StoreQuery;
 use gog_core::db::Playtime;
 use gog_core::install::Task;
 use gog_core::models::{
-    Achievement, Friend, Game, GameDetails, Installed, Platform, Profile, StoreItem, StorePage,
-    TimeToBeat, User,
+    Achievement, Circle, Friend, FriendGames, Game, GameDetails, Installed, Message, Platform,
+    Presence, Profile, Room, StoreItem, StorePage, TimeToBeat, User,
 };
+use gog_core::pusher::News;
 use gog_core::saves::Direction;
 use gog_run::launch::GameOptions;
 use gog_run::runtimes::Tool;
@@ -32,6 +35,15 @@ pub enum QueueOp {
     Clear,
 }
 
+/// A change to a friendship.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bond {
+    Invite,
+    Accept,
+    Decline,
+    Remove,
+}
+
 pub enum Request {
     /// Load everything for the start screen, first from disk, then from GOG.
     Start,
@@ -49,8 +61,28 @@ pub enum Request {
     OpenLink(String),
     Details(String),
     Achievements(String),
+    /// Friends, friend requests, chats and who is online.
     Friends,
-    Profile(Friend),
+    Bond(Friend, Bond),
+    /// Profile of the user with this name.
+    Profile(String),
+    FriendGames(Friend),
+    /// Messages with a friend, by id. The newest ones or those before another.
+    Messages {
+        friend: String,
+        room: Option<String>,
+        before: Option<String>,
+    },
+    Say {
+        friend: String,
+        room: Option<String>,
+        text: String,
+    },
+    /// Mark a chat as read up to a message.
+    Read {
+        room: String,
+        message: String,
+    },
     Image {
         key: ImageKey,
         width: u16,
@@ -105,7 +137,7 @@ pub struct Download {
 pub struct Library {
     pub games: Vec<Game>,
     pub installed: Vec<Installed>,
-    pub playtimes: std::collections::HashMap<String, Playtime>,
+    pub playtimes: HashMap<String, Playtime>,
 }
 
 #[derive(Debug, Clone)]
@@ -149,9 +181,29 @@ pub enum Event {
     /// Show the page of a product.
     Open(Box<StoreItem>),
     Achievements(String, Answer<Vec<Achievement>>),
-    Friends(Answer<Vec<Friend>>),
-    /// Friend id and profile, `None` if it is hidden.
-    Profile(String, Answer<Option<Profile>>),
+    Circle(Answer<Circle>),
+    /// Everybody who is online, by id.
+    Presence(HashMap<String, Presence>),
+    Rooms(Vec<Room>),
+    /// Name as in the request, and the profile.
+    Profile(String, Box<Answer<Profile>>),
+    /// Friend id and games, `None` if they are hidden.
+    FriendGames(String, Answer<Option<FriendGames>>),
+    /// The room and its messages.
+    Messages {
+        friend: String,
+        older: bool,
+        answer: Answer<(String, Vec<Message>)>,
+    },
+    /// The room, and the message as GOG stored it.
+    Said {
+        friend: String,
+        room: Option<String>,
+        answer: Answer<Option<Message>>,
+    },
+    /// Whether news arrive on their own.
+    Live(bool),
+    News(News),
     Image(ImageKey, u16, u16, Option<Picture>),
     InstallInfo(String, Platform, String, Answer<InstallInfo>),
     Downloads(Vec<Download>),

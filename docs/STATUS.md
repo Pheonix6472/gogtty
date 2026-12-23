@@ -1,8 +1,8 @@
 # Status
 
-Last update: 2026-12-22. All eight phases are implemented. The maintainer uses
+Last update: 2026-12-23. All eight phases are implemented. The maintainer uses
 gogtty with a real account, on a desktop and on a console, and reports that it
-works. The lists below are about the tests made during development.
+works. That does not include the chat, friend requests and the new profiles yet. The lists below are about the tests made during development.
 
 | Phase | State |
 |---|---|
@@ -27,7 +27,8 @@ works. The lists below are about the tests made during development.
 - comet starts, listens and stops. It had no valid login in this test
 - GOG's login and checkout pages render in `gogtty-browser` (nothing entered)
 - Kitty graphics in kitty
-- Idle: no CPU time in 20 seconds, 13 MB of memory, no child processes
+- Idle: no CPU time in 20 seconds, 13 MB of memory, no child processes. Also no
+  CPU time while connected for live news (debug build, local server)
 - `install.sh` into a separate directory
 
 - Time to beat and links in descriptions with the real store
@@ -36,11 +37,16 @@ works. The lists below are about the tests made during development.
   measured. Proton passes the limit on to DXVK
 - Resolutions and refresh rates of the connected monitors
 - The website sign-in page that comes before the checkout, signed out
+- Reading a public profile, without an account
+- The server for live news: connection and answer to a wrong token
 
 ## Tested with stand-ins
 
 - Pictures on a console: written to an ordinary file instead of `/dev/fb0`
 - The games of a friend. With a real account only a hidden profile was tried
+- Chat with history, unread messages, live news and the way without them, friend
+  requests, who is online (local server that imitates GOG). The formats come
+  from GOG's website and SDK
 - Signing in with a phone: page, wrong and right codes, closing again
 - Mouse speed per game: arrives in the gamescope command line
 - Whole life of a game in a pseudo-terminal: login by pasted address, install,
@@ -54,6 +60,7 @@ works. The lists below are about the tests made during development.
 
 ## Not covered by these tests
 
+- Chat and friend requests with a real account
 - Achievements and cloud saves with a real account
 - Checkout without signing in again. It needs a signed-in browser
 - Frame limit and mouse speed in a real game

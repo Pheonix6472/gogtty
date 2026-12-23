@@ -132,15 +132,124 @@ pub struct User {
     pub currency: String,
 }
 
+/// Another user of GOG.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Friend {
     pub id: String,
     pub name: String,
+    /// Address of the picture.
+    pub avatar: Option<String>,
 }
 
-/// What a friend shows on their profile.
+/// Friends and open friend requests.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Circle {
+    pub friends: Vec<Friend>,
+    /// Users who want to become friends.
+    pub received: Vec<Friend>,
+    /// Users who have not answered yet.
+    pub sent: Vec<Friend>,
+}
+
+/// What somebody who is online does.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Presence {
+    /// Id of the game they play.
+    pub game: Option<String>,
+    /// Text the game sets, such as the current level.
+    pub text: String,
+}
+
+/// A chat between the user and one friend.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Room {
+    pub id: String,
+    /// Id of the friend.
+    pub friend: String,
+    pub unread: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Message {
+    pub id: String,
+    /// Id of the user who wrote it.
+    pub sender: String,
+    pub text: String,
+    /// Unix time.
+    pub time: i64,
+}
+
+/// The profile page of a user.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Profile {
+    pub user: Friend,
+    /// Day the account was created.
+    pub since: String,
+    /// Day of becoming friends with the signed-in user.
+    pub friends_since: String,
+    pub bio: String,
+    pub stats: Stats,
+    /// Main colour of the background picture.
+    pub color: Option<[u8; 3]>,
+    /// The user hides everything below.
+    pub hidden: bool,
+    pub recent: Vec<PlayedGame>,
+    pub achievements: Vec<Earned>,
+    pub activities: Vec<Activity>,
+    pub friends: Vec<(Friend, Stats)>,
+}
+
+/// Totals of a user, as far as they are visible.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Stats {
+    pub games: Option<u64>,
+    pub achievements: Option<u64>,
+    pub hours: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Earned {
+    pub name: String,
+    pub description: String,
+    /// Such as `Rare`.
+    pub rarity: String,
+}
+
+/// An entry of the feed on a profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activity {
+    /// Unix time.
+    pub time: i64,
+    /// Name and store page of the game it is about.
+    pub game: Option<(String, String)>,
+    pub kind: ActivityKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActivityKind {
+    Started,
+    /// Played for this many seconds in total.
+    Playtime(u64),
+    Earned(Vec<Earned>),
+    /// Achievements in percent.
+    Progress(f32),
+    Review {
+        title: String,
+        text: String,
+        rating: Option<f32>,
+    },
+    Topic {
+        forum: String,
+        title: String,
+        url: String,
+        text: String,
+    },
+    Post(String),
+}
+
+/// Games on the profile of a user.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FriendGames {
     /// The games played last, newest first.
     pub games: Vec<PlayedGame>,
     /// Number of all games.
@@ -158,6 +267,8 @@ pub struct PlayedGame {
     pub last_played: i64,
     /// Achievements in percent.
     pub achievements: Option<f32>,
+    /// Address of a picture without its size.
+    pub image: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

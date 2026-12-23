@@ -11,8 +11,9 @@ use gog_core::db::Db;
 use gog_core::download::{Outcome, Progress};
 use gog_core::endpoints::Endpoints;
 use gog_core::install::{Action, Installer, Task};
-use gog_core::models::Platform;
+use gog_core::models::{ActivityKind, Friend, Platform};
 use gog_core::paths::Paths;
+use gog_core::pusher::{News, Pusher};
 use gog_core::saves::{self, Direction, Report, Sync};
 use gog_core::{Error, manifest};
 use mock::Mock;
@@ -94,7 +95,7 @@ async fn login_and_account() {
 }
 
 #[tokio::test]
-async fn store_wishlist_and_social() {
+async fn store_wishlist_and_achievements() {
     let w = World::new().await;
     let api = &w.installer.api;
     let locale = Locale { country: "DE".into(), currency: "EUR".into(), ..Locale::default() };
@@ -114,14 +115,6 @@ async fn store_wishlist_and_social() {
     assert_eq!(items[0].price.as_ref().unwrap().final_price, "4.99 EUR");
     assert_eq!(items[0].price.as_ref().unwrap().discount, 75);
 
-    let friends = api.friends().await.unwrap();
-    assert_eq!(friends.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Ada", "zoe"]);
-    let profile = api.profile(&friends[0]).await.unwrap().unwrap();
-    assert_eq!((profile.total, profile.games[0].seconds), (2, 5400));
-    assert_eq!(profile.games[0].achievements, Some(50.0));
-    assert!(profile.games[0].last_played > 0 && profile.games[1].last_played == 0);
-    assert!(api.profile(&friends[1]).await.unwrap().is_none(), "hidden");
-
     let (id, secret) = manifest::game_credentials(api, "1001").await.unwrap().unwrap();
     let list = api.achievements(&id, &secret).await.unwrap();
     assert!(list[0].unlocked.is_some() && list[1].unlocked.is_none());
@@ -133,6 +126,140 @@ async fn store_wishlist_and_social() {
     let (id, times) = api.store_page(&slug).await.unwrap().unwrap();
     assert_eq!((id.as_str(), times.main, times.complete), ("2003", Some(8.5), Some(31.0)));
     assert!(api.store_page("gone").await.unwrap().is_none());
+}
+
+fn names(list: &[Friend]) -> Vec<&str> {
+    list.iter().map(|f| f.name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn friends_and_requests() {
+    let w = World::new().await;
+    let api = &w.installer.api;
+    let friends = api.friends().await.unwrap();
+    assert_eq!(names(&friends), ["Ada", "zoe"]);
+    assert_eq!(friends[0].avatar.as_deref(), Some("https://images.gog.com/ada_2x.jpg"));
+
+    // The list of requests has ids only, names are looked up.
+    let received = api.invites(false).await.unwrap();
+    assert_eq!(names(&received), ["Eve"]);
+    assert!(api.invites(true).await.unwrap().is_empty());
+
+    api.invite("9").await.unwrap();
+    assert_eq!(names(&api.invites(true).await.unwrap()), ["Bob"]);
+    let again = api.invite("9").await.unwrap_err().to_string();
+    assert_eq!(again, "You already sent this user a request");
+    assert!(api.invite("7").await.unwrap_err().to_string().contains("already friends"));
+
+    api.accept_invite("10").await.unwrap();
+    assert_eq!(names(&api.friends().await.unwrap()), ["Ada", "Eve", "zoe"]);
+    assert!(api.invites(false).await.unwrap().is_empty());
+    assert!(api.decline_invite("10").await.unwrap_err().to_string().contains("not exist"));
+    api.remove_friend("10").await.unwrap();
+    assert_eq!(names(&api.friends().await.unwrap()), ["Ada", "zoe"]);
+    assert!(api.remove_friend("../7").await.is_err());
+
+    let ids = ["7".to_owned(), "8".to_owned()];
+    let online = api.presence(&ids).await.unwrap();
+    assert_eq!(online.len(), 1);
+    assert_eq!(online["7"].game.as_deref(), Some("1001"));
+    assert_eq!(online["7"].text, "Level 2");
+}
+
+#[tokio::test]
+async fn profiles() {
+    let w = World::new().await;
+    let api = &w.installer.api;
+    let p = api.profile("ada").await.unwrap();
+    assert_eq!((p.user.id.as_str(), p.user.name.as_str()), ("7", "Ada"));
+    assert_eq!((p.since.as_str(), p.friends_since.as_str()), ("2015-12-04", "2020-11-26"));
+    assert_eq!(p.bio, "I count\nthings.");
+    assert_eq!((p.stats.games, p.stats.achievements, p.stats.hours), (Some(341), None, Some(5)));
+    assert_eq!(p.color, Some([49, 46, 28]));
+    assert_eq!((p.recent.len(), p.recent[0].seconds), (1, 5400));
+    assert_eq!(p.achievements[0].name, "Night Owl");
+    assert_eq!(names(&p.friends.iter().map(|f| f.0.clone()).collect::<Vec<_>>()), ["tester"]);
+    // One entry of an unknown kind is left out.
+    assert_eq!(p.activities.len(), 7);
+    let ActivityKind::Topic { text, url, .. } = &p.activities[5].kind else {
+        panic!("{:?}", p.activities[5])
+    };
+    assert_eq!(text, "Hello\nworld");
+    assert_eq!(url, "https://www.gog.com/forum/general/hello");
+    let ActivityKind::Earned(list) = &p.activities[0].kind else { panic!() };
+    assert_eq!((list.len(), p.activities[0].time), (2, 1_606_445_030));
+    assert_eq!(p.activities[0].game.as_ref().unwrap().0, "Mock Quest");
+
+    let games = api.friend_games(&p.user).await.unwrap().unwrap();
+    assert_eq!((games.total, games.games[0].seconds), (2, 5400));
+    assert_eq!(games.games[0].achievements, Some(50.0));
+    assert!(games.games[0].last_played > 0 && games.games[1].last_played == 0);
+
+    let hidden = api.profile("zoe").await.unwrap();
+    assert!(hidden.hidden && hidden.recent.is_empty());
+    assert!(api.friend_games(&hidden.user).await.unwrap().is_none());
+    let error = api.profile("nobody").await.unwrap_err().to_string();
+    assert_eq!(error, "There is no GOG user called nobody");
+}
+
+#[tokio::test]
+async fn chat() {
+    let w = World::new().await;
+    let api = &w.installer.api;
+    let rooms = api.rooms().await.unwrap();
+    assert_eq!(rooms.len(), 1, "groups are left out");
+    assert_eq!((rooms[0].friend.as_str(), rooms[0].unread), ("7", 1));
+    let room = api.room_with("7").await.unwrap();
+    assert_eq!(room, rooms[0].id);
+
+    let last = api.messages(&room, None).await.unwrap();
+    assert_eq!(last.len(), 50);
+    assert_eq!(last[49].text, "Old message 60");
+    let older = api.messages(&room, Some(&last[0].id)).await.unwrap();
+    assert_eq!((older.len(), older[0].text.as_str()), (10, "Old message 1"));
+    api.mark_read(&room, &last[49].id).await.unwrap();
+    assert_eq!(api.rooms().await.unwrap()[0].unread, 0);
+
+    let sent = api.send_message(&room, "Hi \"Ada\"\nü").await.unwrap().unwrap();
+    assert_eq!((sent.sender.as_str(), sent.text.as_str()), ("42", "Hi \"Ada\"\nü"));
+
+    // An expired token is refreshed, but an error never sends twice.
+    w.mock.lock().tokens += 1;
+    api.send_message(&room, "second").await.unwrap();
+    let before = w.mock.lock().social.posts;
+    w.mock.lock().social.broken = true;
+    assert!(api.send_message(&room, "third").await.is_err());
+    assert_eq!(w.mock.lock().social.posts, before + 1);
+}
+
+#[tokio::test]
+async fn live_news() {
+    let w = World::new().await;
+    let api = &w.installer.api;
+    let token = api.auth.token().await.unwrap();
+    let mut pusher = Pusher::connect(&api.endpoints, &token).await.unwrap();
+    w.mock.ada_says("Are you there?");
+    let Some(News::Message { room, name, message }) = pusher.next().await.unwrap() else {
+        panic!("no message")
+    };
+    assert_eq!((room.as_str(), name.as_str()), ("500", "Ada"));
+    assert_eq!((message.sender.as_str(), message.text.as_str()), ("7", "Are you there?"));
+    // The user's own messages from another device.
+    api.send_message(&room, "Yes").await.unwrap();
+    let next = pusher.next().await.unwrap();
+    assert!(matches!(next, Some(News::Message { message, .. }) if message.sender == "42"));
+    // Unknown news are skipped.
+    w.mock.push("friends", &serde_json::json!({"key": "party", "data": {}}));
+    w.mock.push(
+        "presence",
+        &serde_json::json!({"key": "delete_presence_status", "data": {"user_id": "7"}}),
+    );
+    assert_eq!(pusher.next().await.unwrap(), Some(News::Presence("7".into(), None)));
+
+    // The server forgets the token.
+    w.mock.lock().tokens += 1;
+    let refused = Pusher::connect(&api.endpoints, &token).await;
+    assert!(matches!(refused, Err(Error::Http { status: 401, .. })));
 }
 
 #[tokio::test(flavor = "multi_thread")]

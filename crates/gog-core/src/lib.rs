@@ -13,7 +13,9 @@ pub mod links;
 pub mod manifest;
 pub mod models;
 pub mod paths;
+pub mod pusher;
 pub mod saves;
+pub mod social;
 pub mod util;
 
 pub use error::{Error, Result};

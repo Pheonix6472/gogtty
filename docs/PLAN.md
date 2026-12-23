@@ -65,6 +65,21 @@ rehashes the part file and only fetches what is missing. Updates copy unchanged
 chunks out of the old file. xdelta patches are not implemented; the chunk path
 covers the same updates with more traffic.
 
+### Friends and chat
+
+| Service | Used for |
+|---|---|
+| `chat.gog.com` | friends, rooms, messages |
+| `users.gog.com` | friend requests, names |
+| `presence.gog.com` | who is online |
+| `embed.gog.com/u/<name>` | profiles, from the data in the page |
+| `notifications-pusher.gog.com` | WebSocket for news of all of these |
+
+The profile page carries its data as JSON for its own scripts. gogtty reads that
+and draws it, it runs no scripts. Without the WebSocket, an open chat asks for
+new messages every five seconds, and nothing is asked while no chat is open.
+Sending a message is never repeated automatically, so it cannot arrive twice.
+
 ## 3. Phases
 
 1. Inspect system, plan
@@ -91,5 +106,5 @@ covers the same updates with more traffic.
 - GOG has no public API contract. Endpoints can change at any time.
 - The Linux console has no image protocol. gogtty draws covers into the
   framebuffer, or imitates them with blocks.
-- Friends are read-only: the list and their games come from GOG, chat is not
-  implemented.
+- GOG documents neither the chat nor friend requests. The routes are those of
+  the website and of the Galaxy SDK. Changes there can break them.

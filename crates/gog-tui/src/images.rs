@@ -31,6 +31,12 @@ impl Images {
         (pixels / f32::from(cell.1)).round().clamp(4.0, 60.0) as u16
     }
 
+    /// Width in cells of a square picture with the given height.
+    pub fn square(&self, height: u16) -> u16 {
+        let cell = self.canvas.cell();
+        (height * cell.1 / cell.0).clamp(1, 40)
+    }
+
     pub fn get(
         &mut self,
         key: &ImageKey,

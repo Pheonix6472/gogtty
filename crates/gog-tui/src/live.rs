@@ -12,8 +12,9 @@ use gog_core::error::IoContext;
 use gog_core::images::ImageCache;
 use gog_core::install::Installer;
 use gog_core::manifest::{self, Manifest};
-use gog_core::models::{Installed, Platform, TimeToBeat, User};
+use gog_core::models::{Circle, Friend, Installed, Platform, TimeToBeat, User};
 use gog_core::paths::Paths;
+use gog_core::pusher::Pusher;
 use gog_core::saves::{self, Direction, Report};
 use gog_core::{Error, Result, util};
 use gog_run::browser::{self, Purpose};
@@ -30,7 +31,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 
 use crate::art;
-use crate::msg::{Event, ImageKey, InstallInfo, Level, Library, QueueOp, Request, ToolState};
+use crate::msg::{Bond, Event, ImageKey, InstallInfo, Level, Library, QueueOp, Request, ToolState};
 use crate::phone;
 use crate::queue::Queue;
 use crate::settings::{Settings, locale};
@@ -56,6 +57,8 @@ struct Inner {
     screen: tokio::sync::Mutex<()>,
     /// Dropping it takes the page for phones away.
     phone: Mutex<Option<oneshot::Sender<()>>>,
+    /// Receives messages and other news while somebody is signed in.
+    news: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Held while a runtime is being downloaded.
     installing: tokio::sync::Mutex<()>,
     tx: UnboundedSender<Event>,
@@ -97,6 +100,7 @@ impl Live {
             user: Mutex::new(None),
             screen: tokio::sync::Mutex::new(()),
             phone: Mutex::new(None),
+            news: Mutex::new(None),
             installing: tokio::sync::Mutex::new(()),
             api,
             db,
@@ -245,10 +249,31 @@ impl Live {
                 let list = text(self.achievements(&id).await);
                 self.send(Event::Achievements(id, list));
             }
-            Request::Friends => self.send(Event::Friends(text(i.api.friends().await))),
-            Request::Profile(friend) => {
-                let profile = text(i.api.profile(&friend).await);
-                self.send(Event::Profile(friend.id, profile));
+            Request::Friends => self.friends().await,
+            Request::Bond(user, bond) => self.bond(&user, bond).await,
+            Request::Profile(name) => {
+                let profile = text(i.api.profile(&name).await);
+                self.send(Event::Profile(name, Box::new(profile)));
+            }
+            Request::FriendGames(friend) => {
+                let games = text(i.api.friend_games(&friend).await);
+                self.send(Event::FriendGames(friend.id, games));
+            }
+            Request::Messages { friend, room, before } => {
+                let older = before.is_some();
+                let load = async {
+                    let room = self.room(&friend, room).await?;
+                    let messages = i.api.messages(&room, before.as_deref()).await?;
+                    Ok((room, messages))
+                };
+                let answer = text(load.await);
+                self.send(Event::Messages { friend, older, answer });
+            }
+            Request::Say { friend, room, text } => self.say(friend, room, &text).await,
+            Request::Read { room, message } => {
+                if let Err(e) = i.api.mark_read(&room, &message).await {
+                    tracing::warn!("mark as read: {e}");
+                }
             }
             Request::Image { key, width, height, canvas } => {
                 let _slot = i.image_slots.acquire().await;
@@ -348,6 +373,16 @@ impl Live {
 
     fn set_user(&self, user: Option<User>) {
         lock(&self.0.user).clone_from(&user);
+        let mut news = lock(&self.0.news);
+        if user.is_none() {
+            if let Some(task) = news.take() {
+                task.abort();
+            }
+        } else if news.as_ref().is_none_or(tokio::task::JoinHandle::is_finished) {
+            let me = self.clone();
+            *news = Some(tokio::spawn(async move { me.news().await }));
+        }
+        drop(news);
         self.send(Event::User(user));
     }
 
@@ -491,6 +526,135 @@ impl Live {
         }
         self.window(url, Purpose::Page, "Web page").await?;
         Ok(())
+    }
+
+    // Friends ----------------------------------------------------------------
+
+    /// Load everything about friends. Only the list itself is essential.
+    async fn friends(&self) {
+        let api = &self.0.api;
+        let (friends, received, sent) =
+            tokio::join!(api.friends(), api.invites(false), api.invites(true));
+        let optional = |list: Result<Vec<Friend>>| {
+            list.unwrap_or_else(|e| {
+                tracing::warn!("friend requests: {e}");
+                Vec::new()
+            })
+        };
+        let (received, sent) = (optional(received), optional(sent));
+        let ids: Vec<String> =
+            friends.as_ref().map(|l| l.iter().map(|f| f.id.clone()).collect()).unwrap_or_default();
+        self.send(Event::Circle(text(friends.map(|friends| Circle { friends, received, sent }))));
+        if ids.is_empty() {
+            return;
+        }
+        let (rooms, online) = tokio::join!(api.rooms(), api.presence(&ids));
+        match rooms {
+            Ok(rooms) => self.send(Event::Rooms(rooms)),
+            Err(e) => tracing::warn!("chats: {e}"),
+        }
+        match online {
+            Ok(online) => self.send(Event::Presence(online)),
+            Err(e) => tracing::warn!("who is online: {e}"),
+        }
+    }
+
+    async fn bond(&self, user: &Friend, bond: Bond) {
+        let (api, id, name) = (&self.0.api, &user.id, &user.name);
+        let (result, message) = match bond {
+            Bond::Invite => (api.invite(id).await, format!("Friend request sent to {name}")),
+            Bond::Accept => {
+                (api.accept_invite(id).await, format!("You and {name} are friends now"))
+            }
+            Bond::Decline => {
+                (api.decline_invite(id).await, format!("Request from {name} declined"))
+            }
+            Bond::Remove => {
+                (api.remove_friend(id).await, format!("{name} is no longer your friend"))
+            }
+        };
+        match result {
+            Ok(()) => self.toast(Level::Good, message),
+            Err(e) => self.fail(name, &e),
+        }
+        // Also after a failure, the list may have been out of date.
+        self.friends().await;
+    }
+
+    async fn room(&self, friend: &str, known: Option<String>) -> Result<String> {
+        match known {
+            Some(room) => Ok(room),
+            None => self.0.api.room_with(friend).await,
+        }
+    }
+
+    async fn say(&self, friend: String, room: Option<String>, message: &str) {
+        let api = &self.0.api;
+        let room = match self.room(&friend, room).await {
+            Ok(room) => room,
+            Err(e) => {
+                let answer = Err(e.to_string());
+                return self.send(Event::Said { friend, room: None, answer });
+            }
+        };
+        let sent = api.send_message(&room, message).await;
+        // Without the message in the answer it has to be looked up.
+        let missing = matches!(sent, Ok(None));
+        if missing && let Ok(messages) = api.messages(&room, None).await {
+            let answer = Ok((room.clone(), messages));
+            self.send(Event::Messages { friend: friend.clone(), older: false, answer });
+        }
+        self.send(Event::Said { friend, room: Some(room), answer: text(sent) });
+    }
+
+    /// Stay connected for news until the user signs out.
+    async fn news(&self) {
+        const SHORT: Duration = Duration::from_secs(5);
+        const LONG: Duration = Duration::from_secs(300);
+        let mut pause = SHORT;
+        let mut loaded = false;
+        loop {
+            match self.connect().await {
+                Ok(mut pusher) => {
+                    self.send(Event::Live(true));
+                    // Includes what happened while there was no connection.
+                    self.friends().await;
+                    loaded = true;
+                    let since = std::time::Instant::now();
+                    let end = loop {
+                        match pusher.next().await {
+                            Ok(Some(news)) => self.send(Event::News(news)),
+                            Ok(None) => break "closed by GOG".to_owned(),
+                            Err(e) => break e.to_string(),
+                        }
+                    };
+                    tracing::info!("live updates: {end}");
+                    self.send(Event::Live(false));
+                    if since.elapsed() > Duration::from_secs(60) {
+                        pause = SHORT;
+                    }
+                }
+                Err(Error::NotLoggedIn | Error::LoginExpired) => return,
+                Err(e) => tracing::info!("live updates: {e}"),
+            }
+            if !loaded {
+                loaded = true;
+                self.friends().await;
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(LONG);
+        }
+    }
+
+    async fn connect(&self) -> Result<Pusher> {
+        let api = &self.0.api;
+        let token = api.auth.token().await?;
+        match Pusher::connect(&api.endpoints, &token).await {
+            Err(Error::Http { status: 401, .. }) => {
+                Pusher::connect(&api.endpoints, &api.auth.refresh().await?).await
+            }
+            other => other,
+        }
     }
 
     // Windows and games ------------------------------------------------------

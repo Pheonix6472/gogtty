@@ -7,10 +7,11 @@ in December 2026. None of their code was executed.
 |---|---|---|---|
 | [heroic-gogdl](https://github.com/Heroic-Games-Launcher/heroic-gogdl) | GPL-3 | `b635e93` | Ported to Rust, see below |
 | [HeroicGamesLauncher](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher) | GPL-3.0 | main, 2026-12-22 | Ported: prefix setup steps, save path variables |
-| [comet](https://github.com/imLinguin/comet) | Apache-2.0 | `46c9152` | External program, downloaded from its releases. Endpoint for achievements |
+| [comet](https://github.com/imLinguin/comet) | Apache-2.0 | `46c9152` | External program, downloaded from its releases. Endpoint for achievements, order of messages for live news |
 | [lgogdownloader](https://github.com/Sude-/lgogdownloader) | WTFPL | `c74dcd3` | Endpoint reference |
 | [wyvern](https://github.com/nicohman/wyvern) | GPL-3.0 | default branch | Endpoint reference |
 | [gogapidocs](https://github.com/Yepoleb/gogapidocs) | CC-BY-SA-4.0 | `f2af1e3` | API documentation, no text copied |
+| [gog_protocols](https://github.com/Yepoleb/gog_protocols) | CC0-1.0 | `923e8a0` | Field numbers of the messages for live news, no text copied |
 | [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) | GPL-3.0 | 1.4.4 | External program, downloaded from its releases |
 | [GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom) | mixed | latest | External program, downloaded from its releases |
 
@@ -26,6 +27,9 @@ in December 2026. None of their code was executed.
 | `gog-core/src/saves.rs` | gogdl `saves.py` (protocol), Heroic `save_sync.ts` (variables) |
 | `gog-run/src/setup.rs` | Heroic `storeManagers/gog/setup.ts` |
 | `gog-run/src/task.rs` | gogdl `launch.py` (play task selection) |
+
+The routes for chat and friend requests were found in the scripts of gog.com and
+in the text of GOG's Galaxy SDK library. No code was taken from either.
 
 The download engine, the three-way save comparison, the session supervisor and
 the UI were written for gogtty.

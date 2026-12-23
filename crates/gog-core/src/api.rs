@@ -1,4 +1,4 @@
-//! Account, library, store and social endpoints.
+//! Account, library and store endpoints. Friends and chat are in `social.rs`.
 
 use std::collections::HashMap;
 
@@ -94,18 +94,28 @@ impl Api {
         what: &str,
         build: impl Fn(&reqwest::Client) -> RequestBuilder,
     ) -> Result<T> {
-        let token = self.auth.token().await?;
-        let first = http::json(build(&self.http).bearer_auth(&token.access_token), what).await;
-        match first {
-            Err(Error::Http { status: 401, .. }) => {
-                let token = self.auth.refresh().await?;
-                http::json(build(&self.http).bearer_auth(&token.access_token), what).await
-            }
-            other => other,
-        }
+        let body = self.authed_text(what, build).await?;
+        serde_json::from_str(&body).map_err(|e| Error::Format(format!("{what}: {e}")))
     }
 
-    async fn get<T: DeserializeOwned>(&self, url: String, what: &str) -> Result<T> {
+    pub(crate) async fn authed_text(
+        &self,
+        what: &str,
+        build: impl Fn(&reqwest::Client) -> RequestBuilder,
+    ) -> Result<String> {
+        let token = self.auth.token().await?;
+        let first = http::send(build(&self.http).bearer_auth(&token.access_token), what).await;
+        let answer = match first {
+            Err(Error::Http { status: 401, .. }) => {
+                let token = self.auth.refresh().await?;
+                http::send(build(&self.http).bearer_auth(&token.access_token), what).await
+            }
+            other => other,
+        };
+        Ok(answer?.text().await?)
+    }
+
+    pub(crate) async fn get<T: DeserializeOwned>(&self, url: String, what: &str) -> Result<T> {
         http::json(self.http.get(url), what).await
     }
 
@@ -360,47 +370,7 @@ impl Api {
         Ok(format!("https://www.gog.com/en/checkout/manual/{slug}"))
     }
 
-    // ---- social --------------------------------------------------------
-
-    pub async fn friends(&self) -> Result<Vec<Friend>> {
-        let user = self.auth.user_id().await.ok_or(Error::NotLoggedIn)?;
-        let url = format!("{}/users/{user}/friends", self.endpoints.chat);
-        let raw: Value = self.authed("your friends", |c| c.get(&url)).await?;
-        let items = raw["items"].as_array().or(raw.as_array()).cloned().unwrap_or_default();
-        let mut friends: Vec<Friend> = items
-            .iter()
-            .filter_map(|f| {
-                Some(Friend {
-                    id: text(&f["user_id"]).or_else(|| text(&f["id"]))?,
-                    name: clean(&text(&f["username"])?),
-                })
-            })
-            .collect();
-        friends.sort_by_key(|f| f.name.to_lowercase());
-        Ok(friends)
-    }
-
-    /// Profile page of a user on gog.com.
-    pub fn profile_url(name: &str) -> Result<String> {
-        if name.is_empty()
-            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        {
-            return Err(Error::other("This user has no profile page"));
-        }
-        Ok(format!("https://www.gog.com/u/{name}"))
-    }
-
-    /// Games on the profile of a friend, as far as the user may see them. `None`
-    /// if they are hidden.
-    pub async fn profile(&self, friend: &Friend) -> Result<Option<Profile>> {
-        let page = Self::profile_url(&friend.name)?;
-        let page = page.replace("https://www.gog.com", &self.endpoints.embed);
-        let url = format!("{page}/games/stats?sort=recent_playtime&order=desc&page=1");
-        match self.authed::<Value>("the profile", |c| c.get(&url)).await {
-            Err(Error::Http { status: 401 | 403 | 404, .. }) => Ok(None),
-            other => Ok(Some(parse_profile(&friend.id, &other?))),
-        }
-    }
+    // ---- achievements --------------------------------------------------
 
     pub async fn achievements(&self, client_id: &str, secret: &str) -> Result<Vec<Achievement>> {
         #[derive(Deserialize)]
@@ -450,7 +420,7 @@ impl Api {
     }
 }
 
-fn text(v: &Value) -> Option<String> {
+pub(crate) fn text(v: &Value) -> Option<String> {
     match v {
         Value::String(s) if !s.is_empty() => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
@@ -687,32 +657,6 @@ impl Product {
             ..Default::default()
         }
     }
-}
-
-fn parse_profile(user: &str, raw: &Value) -> Profile {
-    let items = raw["_embedded"]["items"].as_array().map_or(&[][..], Vec::as_slice);
-    let games = items.iter().filter_map(|i| {
-        let game = &i["game"];
-        // An empty list instead of an object for games never played.
-        let stats = &i["stats"][user];
-        let path = game["url"].as_str().unwrap_or_default();
-        Some(PlayedGame {
-            id: text(&game["id"])?,
-            title: clean(game["title"].as_str()?),
-            url: if path.starts_with("/en/") {
-                format!("https://www.gog.com{path}")
-            } else {
-                String::new()
-            },
-            seconds: stats["playtime"].as_u64().unwrap_or(0) * 60,
-            last_played: stats["lastSession"]
-                .as_str()
-                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-                .map_or(0, |t| t.timestamp()),
-            achievements: stats["achievementsPercentage"].as_f64().map(|p| p as f32),
-        })
-    });
-    Profile { games: games.collect(), total: raw["total"].as_u64().unwrap_or(0) }
 }
 
 fn parse_store_page(html: &str) -> Option<(String, TimeToBeat)> {
