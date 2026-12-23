@@ -79,11 +79,12 @@ covers the same updates with more traffic.
 The profile page carries its data as JSON for its own scripts. gogtty reads that
 and draws it, it runs no scripts. These pages ignore the token of the API and
 show its owner what strangers see. If the user signs in on the website,
-`gogtty-browser` hands the cookies of www.gog.com over (`--session`), and the
-pages are loaded with them. gogtty forgets them when the website does.
+`gogtty-browser` waits for the cookie `gog-al`, which only signed-in visitors
+have. Then it hands the cookies of www.gog.com over (`--session`), and the pages
+are loaded with them. gogtty forgets them when the website does.
 
-Without the WebSocket, an open chat asks for
-new messages every five seconds, and nothing is asked while no chat is open.
+Without the WebSocket, an open chat asks for new messages every five seconds, and
+nothing is asked while no chat is open.
 Sending a message is never repeated automatically, so it cannot arrive twice.
 
 ## 3. Phases

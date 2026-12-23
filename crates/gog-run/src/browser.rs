@@ -25,7 +25,8 @@ pub enum Purpose {
 /// Where www.gog.com sends its own visitors for signing in. The login service
 /// remembers the account, the website itself forgets it with every window.
 pub const WEBSITE_LOGIN: &str = "https://login.gog.com/auth?client_id=46755278331571209\
-&redirect_uri=https%3A%2F%2Fwww.gog.com%2Fon_login_success&response_type=code&layout=default";
+&redirect_uri=https%3A%2F%2Fwww.gog.com%2Fon_login_success%3FreturnTo%3D%2F\
+&response_type=code&layout=default";
 
 /// The browser program, next to gogtty or in `PATH`.
 pub fn program(gogtty: &Path) -> Option<PathBuf> {

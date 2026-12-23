@@ -62,6 +62,9 @@ impl Api {
     pub async fn enter_website(&self, cookies: &str) -> Result<()> {
         let value = header(cookies).ok_or_else(|| Error::other("The website sent no session"))?;
         let Some(name) = self.website_user(&value).await? else {
+            // The names tell what is missing, the values are secret.
+            let names: Vec<_> = cookies.split("; ").filter_map(|c| c.split('=').next()).collect();
+            tracing::warn!("gog.com does not know the session with the cookies {names:?}");
             return Err(Error::other("You are not signed in on gog.com"));
         };
         let me = self.user().await?.name;

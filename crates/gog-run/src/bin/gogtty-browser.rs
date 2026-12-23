@@ -1,50 +1,68 @@
 //! Minimal kiosk browser for GOG's login and checkout pages.
 //!
 //! It shows pages and nothing else: no script is injected, no page content is
-//! read and nothing about it is logged. The only thing it looks at is the
-//! address, to show the host and to notice the end of the login. With
-//! `--session` it also hands the cookies of www.gog.com over to gogtty.
+//! read and nothing about it is logged. It looks at the address, to show the
+//! host and to notice the end of the login, and at whether www.gog.com has set
+//! the cookie of a session. With `--session` it also hands the cookies of
+//! www.gog.com over to gogtty.
 
-use std::cell::RefCell;
-use std::path::PathBuf;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
-use gtk::gdk;
 use gtk::prelude::*;
+use gtk::{gdk, gio, glib};
 use webkit2gtk::{
     CookieManager, CookieManagerExt, CookiePersistentStorage, HardwareAccelerationPolicy,
-    LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, PermissionRequestExt,
-    PolicyDecisionExt, PolicyDecisionType, Settings, SettingsExt, TLSErrorsPolicy, URIRequestExt,
-    WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
+    NavigationPolicyDecision, NavigationPolicyDecisionExt, PermissionRequestExt, PolicyDecisionExt,
+    PolicyDecisionType, Settings, SettingsExt, TLSErrorsPolicy, URIRequestExt, WebContext,
+    WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
 };
 
 struct Args {
     data: PathBuf,
     login: Option<PathBuf>,
-    /// Page to open as soon as the first one arrives on www.gog.com.
-    then: Option<String>,
-    /// File for the session of www.gog.com. Written instead of opening a page.
-    session: Option<PathBuf>,
+    /// What to do once the user is signed in on www.gog.com.
+    then: Option<Then>,
     url: String,
 }
 
+#[derive(Clone)]
+enum Then {
+    Open(String),
+    /// Write the cookies of www.gog.com to this file and end the program.
+    HandOver(PathBuf),
+}
+
+const WEBSITE: &str = "https://www.gog.com/";
+/// Cookie of www.gog.com that only signed-in visitors have.
+const SESSION: &str = "gog-al";
+/// How often to look for it.
+const LOOK: Duration = Duration::from_millis(400);
+/// Looks at a finished page of www.gog.com before giving up on it, 4 seconds.
+const PATIENCE: u32 = 10;
+
 fn parse_args() -> Option<Args> {
     let (mut data, mut login, mut then, mut url) = (None, None, None, None);
-    let mut session = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data" => data = Some(args.next()?.into()),
             "--login" => login = Some(args.next()?.into()),
-            "--then" => then = Some(args.next()?),
-            "--session" => session = Some(args.next()?.into()),
+            "--then" => then = Some(Then::Open(args.next()?)),
+            "--session" => then = Some(Then::HandOver(args.next()?.into())),
             _ => url = Some(arg),
         }
     }
     let url: String = url?;
     let secure = |u: &String| u.starts_with("https://");
-    (secure(&url) && then.as_ref().is_none_or(secure)).then_some(())?;
-    Some(Args { data: data?, login, then, session, url })
+    let next = match &then {
+        Some(Then::Open(url)) => secure(url),
+        _ => true,
+    };
+    (secure(&url) && next).then_some(())?;
+    Some(Args { data: data?, login, then, url })
 }
 
 /// Host to display, for secure addresses only.
@@ -65,41 +83,112 @@ struct Ui {
     pages: gtk::Stack,
     address: gtk::Label,
     login: Option<PathBuf>,
-    then: Rc<RefCell<Option<String>>>,
-    session: Rc<RefCell<Option<PathBuf>>>,
-    cookies: Option<CookieManager>,
+    /// Emptied when it is done.
+    then: Rc<RefCell<Option<Then>>>,
+    /// The user has to sign in on the website itself.
+    by_hand: Rc<Cell<bool>>,
 }
 
-/// Write the cookies the website would get, then end the program.
-fn hand_over(cookies: &CookieManager, file: PathBuf) {
-    let none = None::<&gtk::gio::Cancellable>;
-    cookies.cookies("https://www.gog.com/", none, move |found| {
-        let pairs = found.unwrap_or_default().into_iter().filter_map(|mut c| {
-            let (name, value) = (c.name()?, c.value()?);
-            Some(format!("{name}={value}"))
-        });
-        let header = pairs.collect::<Vec<_>>().join("; ");
-        if gog_core::paths::write_private(&file, header.as_bytes()).is_err() {
-            eprintln!("cannot hand the session over to gogtty");
+const NEVER: Option<&gio::Cancellable> = None;
+
+/// Name and value of a cookie.
+type Pair = (String, String);
+
+/// Look up the cookies www.gog.com would get.
+fn website_cookies(manager: &CookieManager, then: impl FnOnce(Vec<Pair>) + 'static) {
+    manager.cookies(WEBSITE, NEVER, move |found| {
+        let mut found = found.unwrap_or_default();
+        let pairs = found.iter_mut().filter_map(|c| Some((c.name()?.into(), c.value()?.into())));
+        then(pairs.collect());
+    });
+}
+
+/// Write the cookies as the value of a `Cookie` header, then end the program.
+fn hand_over(cookies: &[Pair], file: &Path) {
+    let pairs: Vec<_> = cookies.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    if gog_core::paths::write_private(file, pairs.join("; ").as_bytes()).is_err() {
+        eprintln!("cannot hand the session over to gogtty");
+    }
+    gtk::main_quit();
+}
+
+/// Remove the session of an earlier window, it may have ended on the server.
+/// The login service remembers the user and starts a new one.
+fn forget_session(manager: &CookieManager, then: impl FnOnce() + 'static) {
+    let m = manager.clone();
+    manager.cookies(WEBSITE, NEVER, move |found| {
+        let mut found = found.unwrap_or_default();
+        match found.iter_mut().find_map(|c| c.name().is_some_and(|n| n == SESSION).then_some(c)) {
+            Some(old) => m.delete_cookie(old, NEVER, move |_| then()),
+            None => then(),
         }
-        gtk::main_quit();
     });
 }
 
 impl Ui {
-    /// Do what waits for the end of the sign-in, if there is anything.
-    fn go_on(&self, view: &WebView) -> bool {
-        if let Some(cookies) = &self.cookies
-            && let Some(file) = self.session.borrow_mut().take()
-        {
-            hand_over(cookies, file);
-            return true;
+    /// Look for the session until it is there. Neither an address nor a loaded
+    /// page proves that somebody is signed in, www.gog.com also has pages for
+    /// errors, and it can sign visitors in without leaving a page.
+    fn wait_for_session(&self, manager: &CookieManager) {
+        let (ui, manager) = (self.clone(), manager.clone());
+        let looks = Rc::new(Cell::new(0));
+        glib::timeout_add_local(LOOK, move || {
+            if ui.then.borrow().is_none() {
+                return glib::ControlFlow::Break;
+            }
+            let (ui, looks) = (ui.clone(), looks.clone());
+            website_cookies(&manager, move |cookies| {
+                if cookies.iter().any(|(name, _)| name == SESSION) {
+                    ui.signed_in(&cookies);
+                } else {
+                    ui.still_waiting(&looks);
+                }
+            });
+            glib::ControlFlow::Continue
+        });
+    }
+
+    fn signed_in(&self, cookies: &[Pair]) {
+        match self.then.borrow_mut().take() {
+            Some(Then::HandOver(file)) => hand_over(cookies, &file),
+            Some(Then::Open(url)) => self.load(&url),
+            None => {}
         }
-        let next = self.then.borrow_mut().take();
-        if let Some(url) = &next {
+    }
+
+    /// Help if the way back from the login service ended on a page without a
+    /// session, once.
+    fn still_waiting(&self, looks: &Cell<u32>) {
+        let arrived = self.view().is_some_and(|v| {
+            !v.is_loading() && host(&v.uri().unwrap_or_default()) == Some("www.gog.com")
+        });
+        if looks.get() > PATIENCE || !arrived {
+            return;
+        }
+        looks.set(looks.get() + 1);
+        if looks.get() <= PATIENCE {
+            return;
+        }
+        let next = self.then.borrow().clone();
+        match next {
+            // The website has a button to sign in, and this keeps looking.
+            Some(Then::HandOver(_)) => {
+                self.by_hand.set(true);
+                self.load(WEBSITE);
+            }
+            // GOG asks for the account there, too.
+            Some(Then::Open(url)) => {
+                self.then.take();
+                self.load(&url);
+            }
+            None => {}
+        }
+    }
+
+    fn load(&self, url: &str) {
+        if let Some(view) = self.view() {
             view.load_uri(url);
         }
-        next.is_some()
     }
 
     fn view(&self) -> Option<WebView> {
@@ -109,6 +198,9 @@ impl Ui {
     fn show_address(&self) {
         let uri = self.view().and_then(|v| v.uri()).unwrap_or_default();
         let text = match host(&uri) {
+            Some(h @ "www.gog.com") if self.by_hand.get() => {
+                format!("🔒 {h}  (please sign in on this page)")
+            }
             Some(h) if is_gog(h) => format!("🔒 {h}"),
             Some(h) => format!("🔒 {h}  (not a GOG page, opened from there)"),
             None => "Loading…".into(),
@@ -142,17 +234,10 @@ impl Ui {
             Some(popup.upcast())
         });
         let ui = self.clone();
-        view.connect_close(move |v| {
-            if !ui.go_on(v) {
+        view.connect_close(move |_| {
+            // The page after the sign-in may close itself before it is noticed.
+            if ui.then.borrow().is_none() || ui.pages.children().len() > 1 {
                 ui.close_page();
-            }
-        });
-        // The website sets its cookies on the page the sign-in returns to.
-        let ui = self.clone();
-        view.connect_load_changed(move |v, event| {
-            let uri = v.uri().unwrap_or_default();
-            if event == LoadEvent::Finished && host(&uri) == Some("www.gog.com") {
-                ui.go_on(v);
             }
         });
         self.pages.add(view);
@@ -243,7 +328,7 @@ fn main() {
     }
 
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
-    let signs_in = args.login.is_some() || args.session.is_some();
+    let signs_in = args.login.is_some() || matches!(args.then, Some(Then::HandOver(_)));
     window.set_title(if signs_in { "gogtty: sign in" } else { "gogtty: GOG store" });
     window.set_default_size(1100, 850);
 
@@ -268,12 +353,21 @@ fn main() {
     window.add(&layout);
 
     let then = Rc::new(RefCell::new(args.then));
-    let session = Rc::new(RefCell::new(args.session));
-    let ui =
-        Ui { window: window.clone(), pages, address, login: args.login, then, session, cookies };
+    let by_hand = Rc::new(Cell::new(false));
+    let ui = Ui { window: window.clone(), pages, address, login: args.login, then, by_hand };
     let first = WebView::with_context(&context);
     ui.add(&first);
-    first.load_uri(&args.url);
+    let waits = ui.then.borrow().is_some();
+    match cookies.filter(|_| waits) {
+        Some(manager) => {
+            let u = ui.clone();
+            forget_session(&manager.clone(), move || {
+                first.load_uri(&args.url);
+                u.wait_for_session(&manager);
+            });
+        }
+        None => first.load_uri(&args.url),
+    }
 
     let u = ui.clone();
     back.connect_clicked(move |_| match u.view() {
