@@ -74,7 +74,14 @@ framebuffer:
 | ![Store](docs/images/desktop-store.jpg) Store | ![Options of a game](docs/images/desktop-options.jpg) Options of a game |
 | ![Settings](docs/images/desktop-settings.jpg) Settings | ![Store on a console](docs/images/console-store.jpg) Store on a console |
 
-Names and folders are blurred. Covers and screenshots of the games belong to
+Friends, with the made-up people and games of `gogtty --demo`:
+
+| | |
+|---|---|
+| ![Chat with a friend](docs/images/desktop-chat.png) Chat | ![Profile of a friend](docs/images/desktop-profile.png) Profile |
+| ![Friends and requests](docs/images/desktop-friends.png) Friends and requests | ![Games of a friend, sorted by playtime](docs/images/desktop-friend-games.png) Games of a friend, sorted |
+
+Names and folders are blurred in the other pictures. Covers and screenshots of the games belong to
 their owners. gogtty does not contain them, it loads them from GOG.
 
 ## Install

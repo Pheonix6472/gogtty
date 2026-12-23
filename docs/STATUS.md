@@ -2,7 +2,8 @@
 
 Last update: 2026-12-23. All eight phases are implemented. The maintainer uses
 gogtty with a real account, on a desktop and on a console, and reports that it
-works. That includes the chat, but not everything about friends yet, see below. The lists below are about the tests made during development.
+works. That includes the chat, but not everything about friends yet. The lists
+below are about the tests made during development.
 
 | Phase | State |
 |---|---|
@@ -18,7 +19,8 @@ works. That includes the chat, but not everything about friends yet, see below. 
 ## Tested against the real thing
 
 - Library, game pages and friends with a real account, in kitty and on a real
-  console with covers in the framebuffer (the pictures in the README)
+  console with covers in the framebuffer (the pictures in the README, except
+  those of friends, which show the demo in kitty)
 - GOG store: catalogue, sorting, search, prices, details, covers
 - Manifests of two real games, save locations
 - A real download from GOG's CDN (DOSBox), including damage and repair
@@ -30,7 +32,6 @@ works. That includes the chat, but not everything about friends yet, see below. 
 - Idle: no CPU time in 20 seconds, 13 MB of memory, no child processes. Also no
   CPU time while connected for live news (debug build, local server)
 - `install.sh` into a separate directory
-
 - Time to beat and links in descriptions with the real store
 - The QR code for signing in, read by zbarimg
 - Frame limit with MangoHud and vkcube in headless gamescope: 30 set, 29
