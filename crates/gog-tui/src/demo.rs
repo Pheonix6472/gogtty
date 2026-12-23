@@ -391,6 +391,10 @@ impl Demo {
                 nap(100).await;
                 self.friend_games(friend);
             }
+            Request::Website => {
+                nap(300).await;
+                self.website();
+            }
             Request::Messages { friend, before, .. } => {
                 nap(60).await;
                 self.messages(friend, before.is_some());

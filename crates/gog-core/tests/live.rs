@@ -94,6 +94,16 @@ async fn profile_page() {
     }
 }
 
+/// The website tells real sessions from others.
+#[tokio::test]
+#[ignore = "network"]
+async fn website_refuses_strangers() {
+    let (_dir, _paths, api) = api();
+    let error = api.enter_website("lang=en").await.unwrap_err().to_string();
+    assert_eq!(error, "You are not signed in on gog.com");
+    assert!(!api.on_website());
+}
+
 /// The server for live news understands us well enough to refuse a wrong token.
 #[tokio::test]
 #[ignore = "network"]

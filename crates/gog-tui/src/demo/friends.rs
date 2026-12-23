@@ -29,6 +29,7 @@ pub(super) struct Social {
     chats: HashMap<String, Vec<Message>>,
     unread: HashMap<String, u32>,
     last_id: u64,
+    website: bool,
 }
 
 fn person(name: &str) -> Friend {
@@ -46,6 +47,7 @@ impl Default for Social {
             chats: HashMap::new(),
             unread: HashMap::from([("pixelwitch".into(), 2)]),
             last_id: 0,
+            website: false,
         };
         let now = util::now();
         for (friend, mine, minutes, text) in [
@@ -101,6 +103,9 @@ fn games(name: &str) -> Vec<PlayedGame> {
     games.dedup_by(|a, b| a.title == b.title);
     games
 }
+
+/// Somebody who shows themselves only on the website.
+const SHY: &str = "RustyCompass";
 
 fn profile(name: &str) -> Option<Profile> {
     let name = *FRIENDS.iter().chain(&OTHERS).find(|n| n.eq_ignore_ascii_case(name))?;
@@ -167,7 +172,7 @@ fn profile(name: &str) -> Option<Profile> {
             .into(),
         stats: stats(seed, games.len()),
         color: Some(art::hsv(seed % 360, 0.5, 0.5)),
-        hidden: name == "RustyCompass",
+        hidden: name == SHY,
         recent: games.iter().take(4).cloned().collect(),
         achievements,
         activities: activities.to_vec(),
@@ -214,6 +219,10 @@ impl Demo {
                     format!("You and {name} are friends now")
                 }
                 Bond::Decline => format!("Request from {name} declined"),
+                Bond::Cancel => {
+                    c.sent.retain(|f| f.id != user.id);
+                    format!("Request to {name} cancelled")
+                }
                 Bond::Remove => {
                     c.friends.retain(|f| f.id != user.id);
                     format!("{name} is no longer your friend")
@@ -225,16 +234,30 @@ impl Demo {
     }
 
     pub(super) fn profile(&self, name: String) {
-        let answer = profile(&name).ok_or_else(|| format!("There is no GOG user called {name}"));
+        let mut answer =
+            profile(&name).ok_or_else(|| format!("There is no GOG user called {name}"));
+        if let Ok(p) = &mut answer {
+            p.hidden &= !self.lock().social.website;
+        }
         self.send(Event::Profile(name, Box::new(answer)));
     }
 
     pub(super) fn friend_games(&self, friend: Friend) {
         let games = games(&friend.name);
         let total = games.len() as u64;
-        let visible = !["tea.and.dice", "RustyCompass"].contains(&friend.name.as_str());
+        let visible = match friend.name.as_str() {
+            "tea.and.dice" => false,
+            SHY => self.lock().social.website,
+            _ => true,
+        };
         let games = visible.then_some(FriendGames { games, total });
         self.send(Event::FriendGames(friend.id, Ok(games)));
+    }
+
+    pub(super) fn website(&self) {
+        self.lock().social.website = true;
+        self.toast(Level::Good, "You see profiles like on gog.com now");
+        self.send(Event::Website(true));
     }
 
     pub(super) fn messages(&self, friend: String, older: bool) {

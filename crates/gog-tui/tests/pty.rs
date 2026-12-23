@@ -36,11 +36,15 @@ struct Tui {
 
 impl Tui {
     fn start(args: &[&str], size: (u16, u16), env: &[(&str, &str)]) -> Self {
+        Self::run(Path::new(env!("CARGO_BIN_EXE_gogtty")), args, size, env)
+    }
+
+    fn run(program: &Path, args: &[&str], size: (u16, u16), env: &[(&str, &str)]) -> Self {
         let (cols, rows) = size;
         let pair = native_pty_system()
             .openpty(PtySize { rows, cols, pixel_width: cols * 10, pixel_height: rows * 20 })
             .unwrap();
-        let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_gogtty"));
+        let mut cmd = CommandBuilder::new(program);
         cmd.args(args);
         cmd.env("TERM", "xterm-256color");
         // Never touch the desktop this test runs on.
@@ -113,6 +117,14 @@ impl Tui {
     #[track_caller]
     fn loses(&self, text: &str) {
         self.until(&format!("no {text}"), |s| !s.contains(text));
+    }
+
+    /// Column at which the first line with this text starts, without the sidebar.
+    #[track_caller]
+    fn column(&self, text: &str) -> usize {
+        let screen = self.text();
+        let line = screen.lines().find(|l| l.contains(text)).expect(text);
+        line[..line.find(text).unwrap()].chars().count()
     }
 
     /// Left click on the first occurrence of `text`.
@@ -562,13 +574,48 @@ fn friends_and_their_profiles() {
     t.until("a game", |s| s.contains("Time to beat"));
     t.keys(ESC);
     t.sees("in your library");
+    // Sorting, with a key and with the mouse.
+    t.keys("s");
+    t.sees("Sort by");
+    t.press(&[DOWN, DOWN, DOWN, ENTER]);
+    t.sees("Sort: Title");
+    let titles = |t: &Tui| -> Vec<String> {
+        let screen = t.text();
+        let rows = screen.lines().filter(|l| l.contains(" ago"));
+        rows.map(|l| l[l.len() / 5..].trim_start_matches([' ', '●', '▌']).to_owned()).collect()
+    };
+    let by_title = titles(&t);
+    assert!(by_title.len() > 5 && by_title.is_sorted(), "{by_title:#?}");
+    t.click("Sort: Title");
+    t.sees("Sort by");
+    t.press(&[DOWN, ENTER]);
+    t.sees("Sort: In your library");
+    let screen = t.text();
+    let mine: Vec<bool> =
+        screen.lines().filter(|l| l.contains(" ago")).map(|l| l.contains('●')).collect();
+    assert!(mine[0] && !mine[mine.len() - 1] && mine.is_sorted_by(|a, b| a >= b), "{screen}");
     // To a friend of the friend and back.
-    t.press(&[UP, UP, RIGHT]);
+    t.press(&[UP, RIGHT]);
     t.sees("friend of yours");
     t.press(&[DOWN, ENTER]);
     t.sees("pixelwitch   ● Offline");
     t.keys(ESC);
     t.sees("Marlow_77   ● Plays Lanternfall");
+    // Somebody whose profile needs the website.
+    t.click("RustyCompass");
+    t.sees("More on gog.com");
+    t.click("Games");
+    t.sees("More on gog.com");
+    t.click("Sign in on gog.com");
+    t.sees("in your library");
+    t.click("Profile");
+    t.sees("Recently played");
+    // Even the website does not show everything.
+    t.click("← All friends");
+    t.click("tea.and.dice");
+    t.sees("On GOG since");
+    t.click("Games");
+    t.sees("hides their games");
 }
 
 #[test]
@@ -601,6 +648,12 @@ fn friend_requests() {
     t.sees("Request sent");
     t.press(&[ESC]);
     t.sees("Has not answered yet");
+    t.click("old_kettle");
+    t.click("Cancel request");
+    t.sees("Request to old_kettle cancelled");
+    t.sees("+ Add friend");
+    t.press(&[ESC]);
+    t.loses("old_kettle");
     t.click("Add friend");
     t.press(&["n", "o", "b", "o", "d", "y", ENTER]);
     t.sees("There is no GOG user called nobody");
@@ -714,6 +767,9 @@ fn chat_with_the_server() {
     t.sees("1 new");
     t.click("Ada");
     t.sees("Old message 60");
+    // The user on the right, the friend on the left.
+    assert!(t.column("You ") > 100 && t.column("Old message 59") > 100, "{}", t.text());
+    assert!(t.column("Ada  1") < 30 && t.column("Old message 60") < 30, "{}", t.text());
     t.until("marked as read", |_| server.lock().social.unread == 0);
     // Older messages arrive while scrolling up.
     for _ in 0..12 {
@@ -755,13 +811,75 @@ fn chat_with_the_server() {
     t.sees("Request from Eve declined");
     assert!(server.lock().social.received.is_empty());
     t.press(&[ESC]);
-    // This one hides everything.
+    // Without the website, friends are strangers.
     t.click("zoe");
-    t.sees("This profile is private");
-    t.click("Games");
-    t.sees("hides their games");
+    t.sees("More on gog.com");
+    t.sees("Sign in on gog.com");
     t.keys("\x03");
     t.exits();
+}
+
+/// Friends show more after signing in on the website. A script stands in for
+/// the browser window.
+#[test]
+fn profiles_with_the_website() {
+    use std::os::unix::fs::PermissionsExt;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = mock::Mock::new();
+    let base = rt.block_on(server.clone().serve(0));
+    // The browser is looked for next to the program.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let program = dir.path().join("gogtty");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_gogtty"), &program).unwrap();
+    let browser = dir.path().join("gogtty-browser");
+    let script = format!(
+        "#!/bin/sh\nwhile [ \"$1\" != --session ]; do shift; done\nprintf '{}' > \"$2\"\n",
+        mock::social::SESSION
+    );
+    std::fs::write(&browser, script).unwrap();
+    std::fs::set_permissions(&browser, PermissionsExt::from_mode(0o755)).unwrap();
+    let env = fresh_user(dir.path(), &base);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut t = Tui::run(&program, &[], (120, 40), &env);
+    t.sees("Welcome");
+    t.press(&[ENTER, DOWN, ENTER]);
+    t.sees("Scan the code with a phone");
+    t.keys("\x1b[200~https://embed.gog.com/on_login_success?origin=client&code=good-code\x1b[201~");
+    t.press(&[ENTER]);
+    t.sees("signed in as");
+    t.press(&[ENTER, ENTER]);
+    t.sees("missing");
+    t.press(&[DOWN, ENTER, ENTER]);
+    t.sees("Mock Quest");
+    t.keys("5");
+    t.sees("Plays Mock Quest");
+    t.click("My profile");
+    t.sees("More on gog.com");
+    t.click("Sign in on gog.com");
+    t.sees("You see profiles like on gog.com now");
+    t.sees("Recently played");
+    t.press(&[ESC]);
+    t.click("zoe");
+    t.sees("Recently played");
+    t.click("Games");
+    t.sees("Another Quest");
+    // The session ends on the server. The button is back.
+    server.lock().social.logged_out = true;
+    t.keys("r");
+    t.sees("More on gog.com");
+    t.click("Sign in on gog.com");
+    t.sees("You are not signed in on gog.com");
+    server.lock().social.logged_out = false;
+    t.click("Sign in on gog.com");
+    t.sees("Another Quest");
+    let session = dir.path().join("data/gogtty/website-session");
+    assert!(session.exists());
+    // Signing out forgets it.
+    t.keys("6");
+    t.click("GOG account");
+    t.sees("Sign out of GOG?");
+    t.press(&[ENTER]);
+    t.until("signed out", |_| !session.exists());
 }
 
 /// Without live news, an open chat asks for messages.

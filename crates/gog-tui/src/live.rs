@@ -253,12 +253,16 @@ impl Live {
             Request::Bond(user, bond) => self.bond(&user, bond).await,
             Request::Profile(name) => {
                 let profile = text(i.api.profile(&name).await);
+                // The session may have ended.
+                self.send(Event::Website(i.api.on_website()));
                 self.send(Event::Profile(name, Box::new(profile)));
             }
             Request::FriendGames(friend) => {
                 let games = text(i.api.friend_games(&friend).await);
+                self.send(Event::Website(i.api.on_website()));
                 self.send(Event::FriendGames(friend.id, games));
             }
+            Request::Website => self.website().await,
             Request::Messages { friend, room, before } => {
                 let older = before.is_some();
                 let load = async {
@@ -384,6 +388,7 @@ impl Live {
         }
         drop(news);
         self.send(Event::User(user));
+        self.send(Event::Website(self.0.api.on_website()));
     }
 
     async fn refresh(&self, announce: bool) {
@@ -441,6 +446,20 @@ impl Live {
         Ok(())
     }
 
+    /// Sign in on the website, for profiles.
+    async fn website(&self) {
+        let label = "Signing in on gog.com";
+        match self.window(browser::WEBSITE_LOGIN, Purpose::Website, label).await {
+            Ok(Some(session)) => match self.0.api.enter_website(&session).await {
+                Ok(()) => self.toast(Level::Good, "You see profiles like on gog.com now"),
+                Err(e) => self.fail("gog.com", &e),
+            },
+            Ok(None) => self.toast(Level::Info, "The sign-in window was closed"),
+            Err(e) => self.fail("gog.com", &e),
+        }
+        self.send(Event::Website(self.0.api.on_website()));
+    }
+
     /// Serve the page for phones until a login arrives or the dialog closes.
     async fn phone_login(&self, mut closed: oneshot::Receiver<()>) {
         let mut phone = match phone::open().await {
@@ -471,6 +490,8 @@ impl Live {
     }
 
     async fn signed_in(&self) {
+        // It may belong to another account.
+        self.0.api.leave_website();
         self.refresh(false).await;
         let name = lock(&self.0.user).as_ref().map(|u| u.name.clone()).unwrap_or_default();
         self.toast(Level::Good, format!("Signed in as {name}"));
@@ -480,6 +501,7 @@ impl Live {
     async fn logout(&self) {
         self.check("Sign out", self.0.api.auth.logout().await);
         self.check("Sign out", self.0.db.clear_account());
+        self.0.api.leave_website();
         browser::clear(&self.0.paths);
         self.set_user(None);
         self.library();
@@ -569,6 +591,7 @@ impl Live {
             Bond::Decline => {
                 (api.decline_invite(id).await, format!("Request from {name} declined"))
             }
+            Bond::Cancel => (api.cancel_invite(id).await, format!("Request to {name} cancelled")),
             Bond::Remove => {
                 (api.remove_friend(id).await, format!("{name} is no longer your friend"))
             }
@@ -971,7 +994,10 @@ impl Live {
                 };
                 match url.or_else(|| fallback.clone()) {
                     Some(url) => url,
-                    None => return Ok(None),
+                    None => match i.api.box_art(id).await? {
+                        Some(url) => url,
+                        None => return Ok(None),
+                    },
                 }
             }
         };

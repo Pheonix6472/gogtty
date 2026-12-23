@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-mod social;
+pub mod social;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -339,7 +339,7 @@ async fn token(State(m): State<Mock>, Query(q): Query<HashMap<String, String>>) 
 async fn user(State(m): State<Mock>, h: HeaderMap) -> Answer {
     m.check(&h)?;
     ok(json!({"country": "DE", "selectedCurrency": {"code": "EUR", "symbol": "€"},
-              "isLoggedIn": true, "userId": "42", "username": "tester"}))
+              "isLoggedIn": true, "userId": "900042", "username": "tester"}))
 }
 
 async fn owned(State(m): State<Mock>, h: HeaderMap) -> Answer {

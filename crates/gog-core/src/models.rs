@@ -250,7 +250,7 @@ pub enum ActivityKind {
 /// Games on the profile of a user.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FriendGames {
-    /// The games played last, newest first.
+    /// Newest first.
     pub games: Vec<PlayedGame>,
     /// Number of all games.
     pub total: u64,

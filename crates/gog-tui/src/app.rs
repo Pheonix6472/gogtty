@@ -34,7 +34,7 @@ use crate::msg::{
 };
 use crate::settings::Settings;
 use crate::theme::Theme;
-pub use friends::{Relation, Social};
+pub use friends::{GameSort, Relation, Social};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -248,6 +248,10 @@ pub enum Action {
     AddFriend,
     Bond(Friend, Bond),
     AskRemove(Friend),
+    /// Sign in on gog.com for the profiles of friends.
+    Website,
+    PickGameSort,
+    SortGames(GameSort),
     Wish(String, bool),
     CheckUpdates,
     Set(Apply, String),
@@ -1342,10 +1346,8 @@ impl App {
             Event::Presence(online) => self.on_presence(online),
             Event::Rooms(rooms) => self.on_rooms(rooms),
             Event::Profile(name, p) => self.on_profile(&name, *p),
-            Event::FriendGames(id, games) => {
-                self.social.games.insert(id, games.into());
-                self.clamp();
-            }
+            Event::FriendGames(id, games) => self.on_friend_games(id, games),
+            Event::Website(signed_in) => self.on_website(signed_in),
             Event::Messages { friend, older, answer } => self.on_messages(&friend, older, answer),
             Event::Said { friend, room, answer } => self.on_said(friend, room, answer),
             Event::Live(live) => self.on_live(live),
@@ -1588,6 +1590,18 @@ impl App {
         }
     }
 
+    /// Choose the order of the list on the screen, if there is a choice.
+    pub fn sort_action(&self) -> Action {
+        let open = self.social.open.as_ref();
+        match self.page {
+            _ if self.detail.is_some() => Action::None,
+            Page::Library => Action::PickSort,
+            Page::Store => Action::PickStoreSort,
+            Page::Friends if open.is_some_and(|v| v.tab == Tab::Games) => Action::PickGameSort,
+            _ => Action::None,
+        }
+    }
+
     pub fn tab_index(&self) -> usize {
         let tab = match (&self.detail, &self.social.open) {
             (Some(d), _) => Some(d.tab),
@@ -1804,6 +1818,7 @@ impl App {
             KeyCode::Char('q') => self.act(Action::AskQuit),
             KeyCode::Char('?') | KeyCode::F(1) => self.act(Action::Help),
             KeyCode::Char('r') | KeyCode::F(5) => self.act(Action::Refresh),
+            KeyCode::Char('s') if !ctrl => self.act(self.sort_action()),
             KeyCode::Char('m') => {
                 if let Some(id) = self.selected_game() {
                     self.act(Action::Manage(id));
@@ -2074,6 +2089,12 @@ impl App {
             Action::AddFriend => self.ask_name(),
             Action::Bond(user, bond) => self.send(Request::Bond(user, bond)),
             Action::AskRemove(user) => self.ask_remove(user),
+            Action::Website => self.send(Request::Website),
+            Action::PickGameSort => {
+                let items = GameSort::ALL.map(|s| (s.label().into(), Action::SortGames(s)));
+                self.pick("Sort by", items.to_vec(), self.social.sort as usize);
+            }
+            Action::SortGames(sort) => self.sort_games(sort),
             Action::Search => {
                 if self.detail.is_some() || !self.has_search() {
                     let page = if self.page == Page::Store { Page::Store } else { Page::Library };
@@ -2500,6 +2521,7 @@ Home / End      first or last entry
 /               search
 1 to 6, Tab     switch the page
 m               menu of the selected game
+s               sort the library, the store or the games of a friend
 r               reload
 ?               this help
 q               quit

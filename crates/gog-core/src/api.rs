@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::models::*;
 use crate::paths::Paths;
 use crate::util::{clean, rich_text};
+use crate::website::Website;
 use crate::{auth, http};
 
 #[derive(Clone)]
@@ -20,6 +21,7 @@ pub struct Api {
     pub http: reqwest::Client,
     pub endpoints: Endpoints,
     pub auth: Auth,
+    pub(crate) website: Website,
 }
 
 /// What the store page shows.
@@ -85,7 +87,8 @@ impl Api {
     pub fn new(paths: &Paths, endpoints: Endpoints) -> Result<Self> {
         let http = http::client()?;
         let auth = Auth::load(http.clone(), &endpoints, paths.auth());
-        Ok(Self { http, endpoints, auth })
+        let website = Website::load(paths.website());
+        Ok(Self { http, endpoints, auth, website })
     }
 
     /// Request with the user's token. A 401 triggers one token refresh.
@@ -129,7 +132,6 @@ impl Api {
             selected_currency: Option<Currency>,
             #[serde(default)]
             is_logged_in: bool,
-            user_id: Option<String>,
             username: Option<String>,
         }
         #[derive(Deserialize)]
@@ -142,7 +144,8 @@ impl Api {
             return Err(Error::LoginExpired);
         }
         Ok(User {
-            id: raw.user_id.unwrap_or_default(),
+            // The answer has the id of the website, all other services use this one.
+            id: self.auth.user_id().await.unwrap_or_default(),
             name: clean(&raw.username.unwrap_or_default()),
             country: raw.country.unwrap_or_else(|| "US".into()),
             currency: raw.selected_currency.map_or_else(|| "USD".into(), |c| c.code),
@@ -359,6 +362,16 @@ impl Api {
         Ok(raw["game"]["vertical_cover"]["url_format"]
             .as_str()
             .map(|u| u.replace("{formatter}", "_glx_vertical_cover").replace("{ext}", "jpg")))
+    }
+
+    /// Portrait cover from the store, for what the games database lacks.
+    pub async fn box_art(&self, id: &str) -> Result<Option<String>> {
+        let url = format!("{}/v2/games/{id}?locale=en-US", self.endpoints.api);
+        let raw: Value = match self.get(url, "the cover").await {
+            Err(Error::Http { status: 404, .. }) => return Ok(None),
+            other => other?,
+        };
+        Ok(raw["_links"]["boxArtImage"]["href"].as_str().map(absolute))
     }
 
     /// Page that starts a purchase. It is only ever shown in the browser.
@@ -632,7 +645,6 @@ struct Product {
     title: String,
     #[serde(default)]
     slug: String,
-    images: Option<HashMap<String, Option<String>>>,
     release_date: Option<String>,
     content_system_compatibility: Option<HashMap<String, bool>>,
 }
@@ -645,7 +657,8 @@ impl Product {
             .unwrap_or_default();
         StoreItem {
             title: clean(&self.title),
-            cover: self.images.and_then(|mut i| i.remove("logo2x").flatten()).map(|u| absolute(&u)),
+            // There are only wide pictures here, the cover is looked up by id.
+            cover: None,
             slug: self.slug,
             price,
             release_date: self

@@ -11,11 +11,16 @@ use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use super::{DIM, HEAD, ago, at, cut, pad, wrap};
-use crate::app::{App, Hit, Load, Relation, Tab, Zone};
+use crate::app::{Action, App, Hit, Load, Relation, Tab, Zone};
 use crate::msg::ImageKey;
 
 /// Seconds after which a message gets its own headline again.
 const PAUSE: i64 = 300;
+
+/// Instead of something the website may show to the user, but not to strangers.
+const LIMITED: &str = "GOG hides this from strangers. It recognises you after you signed in on \
+                       its website once: choose \"Sign in on gog.com\" above. The window closes \
+                       by itself afterwards.";
 
 fn local(time: i64) -> DateTime<Local> {
     DateTime::from_timestamp(time, 0).unwrap_or_default().with_timezone(&Local)
@@ -371,6 +376,7 @@ impl App {
             (Relation::Friend, Some((text, true))) => (format!("● {text}"), t.good),
             (Relation::Friend, Some((text, false))) => (format!("● {text}"), t.dim),
             (Relation::Received, _) => ("Wants to be your friend".into(), t.warn),
+            (Relation::Sent, _) => ("Request sent, no answer yet".into(), t.dim),
             (Relation::Myself, _) => ("This is you".into(), t.dim),
             _ => return line,
         };
@@ -417,6 +423,9 @@ impl App {
     }
 
     fn draw_profile(&mut self, f: &mut Frame, area: Rect, p: &Profile) {
+        if p.hidden && self.limited() {
+            return self.message(f, area, "More on gog.com", LIMITED);
+        }
         if p.hidden {
             let text = "This user shows their profile only to some people, as set in the privacy \
                         settings of GOG.";
@@ -468,6 +477,16 @@ impl App {
         self.draw_scroll(f, area, lines);
     }
 
+    /// Button at the right end of a line, the key is `s`.
+    fn sort_button(&mut self, f: &mut Frame, line: Rect) {
+        let t = &self.theme;
+        let text = format!("  Sort: {} ▾  ", self.social.sort.label());
+        let width = (text.width() as u16).min(line.width);
+        let rect = at(line.right() - width, line.y, width, 1, line);
+        f.render_widget(Span::styled(text, Style::new().bg(t.raised).fg(t.text)), rect);
+        self.hit(rect, Hit::Act(Box::new(Action::PickGameSort)));
+    }
+
     /// First visible line of a list with one line for every entry.
     fn list_start(&mut self, rows: usize) -> usize {
         self.page_rows = rows.max(1);
@@ -485,6 +504,9 @@ impl App {
             Some(Load::Failed(e)) => {
                 return self.message(f, area, "The games could not be loaded", e);
             }
+            Some(Load::Ready(None)) if self.limited() => {
+                return self.message(f, area, "More on gog.com", LIMITED);
+            }
             Some(Load::Ready(None)) => {
                 let text = "This user hides their games in the privacy settings of GOG.";
                 return self.message(f, area, "No games to see here", text);
@@ -494,6 +516,7 @@ impl App {
             }
             Some(Load::Ready(Some(g))) => g.clone(),
         };
+        self.sort_button(f, at(area.x, area.y, area.width, 1, area));
         let common = games.iter().filter(|g| self.game(&g.id).is_some()).count();
         let shown = games.len();
         let t = &self.theme;
@@ -546,6 +569,9 @@ impl App {
     }
 
     fn draw_their_friends(&mut self, f: &mut Frame, area: Rect, p: &Profile) {
+        if p.friends.is_empty() && self.limited() {
+            return self.message(f, area, "More on gog.com", LIMITED);
+        }
         if p.friends.is_empty() {
             let text = "There are none, or this user hides them.";
             return self.message(f, area, "No friends to show", text);
@@ -636,10 +662,9 @@ impl App {
         let mut lines = self.message_lines(messages, &me, &user.name, list.width);
         for text in &chat.outbox {
             lines.push(Line::default());
-            for l in wrap(text, list.width.saturating_sub(4)) {
-                lines.push(Line::styled(format!("  {l}"), Style::new().fg(t.dim)));
-            }
-            lines.push(Line::styled("  sending…", Style::new().fg(t.dim).italic()));
+            lines.extend(self.bubble(text, true, list.width));
+            let note = Line::styled("sending… ", Style::new().fg(t.dim).italic());
+            lines.push(note.right_aligned());
         }
         let height = usize::from(list.height);
         let max = lines.len().saturating_sub(height);
@@ -687,20 +712,38 @@ impl App {
                     lines.push(Line::styled(day, dim).centered());
                     lines.push(Line::default());
                 }
-                let mine = m.sender == me;
-                let name = if mine { "You" } else { friend };
-                let color = if mine { t.accent } else { t.good };
-                lines.push(Line::from(vec![
-                    Span::styled(name.to_owned(), Style::new().fg(color).bold()),
-                    Span::styled(format!("  {}", time.format("%H:%M")), dim),
-                ]));
+                let time = Span::styled(time.format("%H:%M").to_string(), dim);
+                let name = |name: &str, color| {
+                    Span::styled(name.to_owned(), Style::new().fg(color).bold())
+                };
+                lines.push(if m.sender == me {
+                    Line::from(vec![time, "  ".into(), name("You", t.accent), " ".into()])
+                        .right_aligned()
+                } else {
+                    Line::from(vec![" ".into(), name(friend, t.good), "  ".into(), time])
+                });
             }
-            for l in wrap(&m.text, width.saturating_sub(4)) {
-                lines.push(Line::raw(format!("  {l}")));
-            }
+            lines.extend(self.bubble(&m.text, m.sender == me, width));
             before = Some(m);
         }
         lines
+    }
+
+    /// Text on a coloured background, the user's own on the right.
+    fn bubble(&self, text: &str, mine: bool, width: u16) -> Vec<Line<'static>> {
+        let t = &self.theme;
+        let color = if mine { t.raised } else { t.side };
+        let text = wrap(text, (width * 3 / 4).max(24).min(width).saturating_sub(2));
+        let block = text.iter().map(|l| l.width()).max().unwrap_or(0);
+        let left = if mine { usize::from(width).saturating_sub(block + 2) } else { 0 };
+        let line = |l: String| {
+            let style = Style::new().fg(t.text).bg(color);
+            Line::from(vec![
+                Span::raw(" ".repeat(left)),
+                Span::styled(format!(" {} ", pad(&l, block)), style),
+            ])
+        };
+        text.into_iter().map(line).collect()
     }
 }
 

@@ -297,6 +297,14 @@ impl App {
                 ("Esc", "leave", Action::None),
                 ("F1", "keys", Action::Help),
             ]
+        } else if matches!(self.sort_action(), Action::PickGameSort) {
+            &[
+                ("Enter", "select", Action::None),
+                ("Esc", "back", Action::None),
+                ("s", "sort", Action::PickGameSort),
+                ("r", "reload", Action::Refresh),
+                ("?", "keys", Action::Help),
+            ]
         } else if self.detail.is_none() && self.social.open.is_some() {
             &[
                 ("Enter", "select", Action::None),

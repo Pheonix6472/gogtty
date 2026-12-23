@@ -1,5 +1,6 @@
 //! Friends, profiles, chat and live news. The user is `tester` (42), friends
 //! with Ada (7) and zoe (8). Eve (10) sent a request, Bob (9) is a stranger.
+//! Everybody sees the profile of Ada, only friends that of zoe, nobody Eve's.
 
 use std::collections::HashMap;
 
@@ -14,6 +15,9 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use super::{Answer, Mock, ok};
+
+/// What the browser hands over after signing in on the website.
+pub const SESSION: &str = "lang=en; session=good";
 
 const PEOPLE: [(&str, &str); 5] =
     [("7", "Ada"), ("8", "zoe"), ("9", "Bob"), ("10", "Eve"), ("42", "tester")];
@@ -30,6 +34,10 @@ pub struct Social {
     pub broken: bool,
     /// Refuse connections for live news.
     pub deaf: bool,
+    /// Route that cancels a request: `friends`, `invites` or none.
+    pub cancel: &'static str,
+    /// The website has ended the session.
+    pub logged_out: bool,
     news: broadcast::Sender<(String, String)>,
 }
 
@@ -37,8 +45,9 @@ impl Default for Social {
     fn default() -> Self {
         let old = (1..=60).map(|n| {
             json!({"id": n.to_string(), "type": "chat_message",
-                   "content": format!("Old message {n}"), "from": if n % 2 == 0 { "7" } else { "42" },
-                   "date": format!("2026-05-01T10:{:02}:00+0000", n - 1)})
+                   "content": format!("Old message {n}"),
+                   "from": author(if n % 2 == 0 { "7" } else { "42" }),
+                   "date": format!("2026-05-01T10:{:02}:00+00:00", n - 1)})
         });
         Self {
             friends: vec!["8".into(), "7".into()],
@@ -49,6 +58,8 @@ impl Default for Social {
             posts: 0,
             broken: false,
             deaf: false,
+            cancel: "friends",
+            logged_out: false,
             news: broadcast::channel(16).0,
         }
     }
@@ -58,6 +69,9 @@ pub fn routes() -> Router<Mock> {
     Router::new()
         .route("/embed/u/{name}", get(profile))
         .route("/embed/u/{name}/games/stats", get(games))
+        .route("/www/u/{name}", get(profile))
+        .route("/www/u/{name}/games/stats", get(games))
+        .route("/www/userData.json", get(website_user))
         .route("/chat/users/42/friends", get(friends))
         .route("/chat/users/42/rooms", get(rooms).post(open_room))
         .route("/chat/users/42/rooms/500/messages", get(messages).post(send))
@@ -80,8 +94,8 @@ impl Mock {
         let message = {
             let s = &mut self.lock().social;
             let id = (s.messages.len() + 1).to_string();
-            let message = json!({"id": id, "type": "chat_message", "content": text, "from": from,
-                                 "date": "2026-05-02T10:00:00+0000"});
+            let message = json!({"id": id, "type": "chat_message", "content": text,
+                                 "from": author(from), "date": "2026-05-02T10:00:00+00:00"});
             s.messages.push(message.clone());
             message
         };
@@ -103,6 +117,10 @@ fn name(id: &str) -> &'static str {
     PEOPLE.iter().find(|p| p.0 == id).map_or("", |p| p.1)
 }
 
+fn author(id: &str) -> Value {
+    json!({"user_id": id, "username": name(id), "is_employee": false, "images": avatar(id)})
+}
+
 fn avatar(id: &str) -> Value {
     let base = format!("https://images.gog.com/{}", name(id).to_lowercase());
     json!({"medium": format!("{base}.jpg"), "medium_2x": format!("{base}_2x.jpg")})
@@ -115,12 +133,7 @@ fn refuse(error: &str) -> Answer {
 async fn friends(State(m): State<Mock>, h: HeaderMap) -> Answer {
     m.check(&h)?;
     let list = m.lock().social.friends.clone();
-    let items: Vec<Value> = list
-        .iter()
-        .map(|id| {
-            json!({"user_id": id, "username": name(id), "is_employee": false, "images": avatar(id)})
-        })
-        .collect();
+    let items: Vec<Value> = list.iter().map(|id| author(id)).collect();
     ok(json!({"items": items}))
 }
 
@@ -139,7 +152,7 @@ async fn invites(State(m): State<Mock>, h: HeaderMap, Path(list): Path<String>) 
         "sent_invites" => &s.sent,
         _ => return Err(StatusCode::NOT_FOUND),
     };
-    ok(json!({"items": list.iter().map(|id| json!({"user_id": id})).collect::<Vec<_>>()}))
+    ok(json!({"items": list.iter().map(|id| json!({"id": id, "user_id": id})).collect::<Vec<_>>()}))
 }
 
 async fn invite(
@@ -181,16 +194,22 @@ async fn accept(
 async fn decline(State(m): State<Mock>, h: HeaderMap, Path(id): Path<String>) -> Answer {
     m.check(&h)?;
     let s = &mut m.lock().social;
-    if !s.received.contains(&id) {
+    let cancels = s.cancel == "invites" && s.sent.contains(&id);
+    if !cancels && !s.received.contains(&id) {
         return refuse("invite_not_exists");
     }
     s.received.retain(|r| *r != id);
+    s.sent.retain(|r| !cancels || *r != id);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn remove(State(m): State<Mock>, h: HeaderMap, Path(id): Path<String>) -> Answer {
     m.check(&h)?;
-    m.lock().social.friends.retain(|f| *f != id);
+    let s = &mut m.lock().social;
+    s.friends.retain(|f| *f != id);
+    if s.cancel == "friends" {
+        s.sent.retain(|r| *r != id);
+    }
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -268,20 +287,54 @@ async fn read(State(m): State<Mock>, h: HeaderMap, Path(id): Path<String>) -> An
 
 // Profiles --------------------------------------------------------------------
 
-async fn games(State(m): State<Mock>, h: HeaderMap, Path(name): Path<String>) -> Answer {
-    m.check(&h)?;
-    if name != "Ada" {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    ok(json!({"page": 1, "total": 2, "_embedded": {"items": [
-        recent(),
-        {"game": {"id": "9", "title": "Never Played", "url": "/en/game/never"}, "stats": []}]}}))
+/// Whether the website knows the visitor. It ignores tokens, like the real one.
+fn known(m: &Mock, h: &HeaderMap) -> bool {
+    let cookies = h.get("cookie").and_then(|c| c.to_str().ok());
+    assert!(cookies.is_none_or(|c| c == SESSION), "unexpected cookies");
+    assert!(cookies.is_none() || !h.contains_key("authorization"));
+    cookies.is_some() && !m.lock().social.logged_out
 }
 
-fn recent() -> Value {
+fn visible(id: &str, known: bool) -> bool {
+    match id {
+        "8" | "42" => known,
+        "10" => false,
+        _ => true,
+    }
+}
+
+async fn website_user(State(m): State<Mock>, h: HeaderMap) -> Answer {
+    ok(match known(&m, &h) {
+        true => json!({"isLoggedIn": true, "userId": "900042", "username": "tester"}),
+        false => json!({"isLoggedIn": false}),
+    })
+}
+
+async fn games(
+    State(m): State<Mock>,
+    h: HeaderMap,
+    Path(who): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Answer {
+    let (id, _) = PEOPLE.iter().find(|p| p.1 == who).ok_or(StatusCode::NOT_FOUND)?;
+    if !visible(id, known(&m, &h)) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let never = |id: &str, title: &str| json!({"game": {"id": id, "title": title, "url": "/en/game/never"}, "stats": []});
+    let page = q["page"].as_str();
+    // The second page repeats a game, as if somebody had just played.
+    let items = match page {
+        "1" => vec![recent(id), never("9", "Never Played")],
+        "2" => vec![never("9", "Never Played"), never("11", "Another Quest")],
+        _ => panic!("page {page}"),
+    };
+    ok(json!({"page": page, "pages": 2, "total": 3, "_embedded": {"items": items}}))
+}
+
+fn recent(player: &str) -> Value {
     json!({"game": {"id": "1001", "title": "Mock Quest", "url": "/en/game/mock_1001",
                     "achievementSupport": true, "image": "https://images.gog.com/quest.png"},
-           "stats": {"7": {"playtime": 90, "lastSession": "2026-05-01T10:00:00+00:00",
+           "stats": {player: {"playtime": 90, "lastSession": "2026-05-01T10:00:00+00:00",
                            "achievementsPercentage": 50}}})
 }
 
@@ -322,7 +375,7 @@ fn activities() -> Value {
 }
 
 async fn profile(State(m): State<Mock>, h: HeaderMap, Path(who): Path<String>) -> Answer {
-    m.check(&h)?;
+    let known = known(&m, &h);
     let found = PEOPLE.iter().find(|p| p.1.eq_ignore_ascii_case(&who));
     let (id, name) = found.ok_or(StatusCode::NOT_FOUND)?;
     let mut data = vec![(
@@ -332,7 +385,7 @@ async fn profile(State(m): State<Mock>, h: HeaderMap, Path(who): Path<String>) -
                "stats": {"games_owned": "341", "achievements": null, "hours_played": 5},
                "background": {"name": "Mock", "background_dominant_color": [49, 46, 28]}}),
     )];
-    if *id != "8" {
+    if visible(id, known) {
         let me = json!({"id": "42", "user": {"id": "42", "username": "tester"}, "status": 3,
                         "date_accepted": {"date": "2020-11-26 18:07:59.000000", "timezone": "UTC"},
                         "stats": {"games_owned": "3", "achievements": "1", "hours_played": 2}});
@@ -340,8 +393,8 @@ async fn profile(State(m): State<Mock>, h: HeaderMap, Path(who): Path<String>) -
                                  "rarityLevelSlug": "Common"});
         data.extend([
             ("profileUserPreferences", json!({"bio": "I count\nthings."})),
-            ("profileUserFriends", if *id == "7" { json!([me]) } else { json!([]) }),
-            ("recentGames", json!([recent()])),
+            ("profileUserFriends", if ["7", "8"].contains(id) { json!([me]) } else { json!([]) }),
+            ("recentGames", json!([recent(id)])),
             ("activities", activities()),
             ("recentAchievements", json!([{"achievement": achievement}])),
         ]);

@@ -1,6 +1,6 @@
 //! Friends, their profiles and the chat.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -27,6 +27,48 @@ pub enum Relation {
     Stranger,
     /// The list of friends is not there yet.
     Unknown,
+}
+
+/// Order of the games of a friend.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GameSort {
+    #[default]
+    LastPlayed,
+    Playtime,
+    Achievements,
+    Title,
+    /// Games the user has, too.
+    Shared,
+}
+
+impl GameSort {
+    pub const ALL: [Self; 5] =
+        [Self::LastPlayed, Self::Playtime, Self::Achievements, Self::Title, Self::Shared];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LastPlayed => "Last played",
+            Self::Playtime => "Playtime",
+            Self::Achievements => "Achievements",
+            Self::Title => "Title",
+            Self::Shared => "In your library",
+        }
+    }
+
+    fn apply(self, games: &mut [PlayedGame], mine: &HashSet<String>) {
+        use std::cmp::Reverse;
+        games.sort_by_cached_key(|g| g.title.to_lowercase());
+        match self {
+            Self::Title => {}
+            Self::LastPlayed => games.sort_by_key(|g| Reverse(g.last_played)),
+            Self::Playtime => games.sort_by_key(|g| Reverse(g.seconds)),
+            // In tenths of a percent, games without achievements last.
+            Self::Achievements => {
+                games.sort_by_key(|g| Reverse(g.achievements.map(|p| (p * 10.0) as i32)));
+            }
+            Self::Shared => games.sort_by_key(|g| !mine.contains(&g.id)),
+        }
+    }
 }
 
 /// The page of a user.
@@ -81,6 +123,9 @@ pub struct Social {
     profiles: HashMap<String, Load<Profile>>,
     /// By id.
     pub games: HashMap<String, Load<Option<FriendGames>>>,
+    pub sort: GameSort,
+    /// Profiles are loaded with the session of the website.
+    pub website: bool,
     pub chats: HashMap<String, Chat>,
     pub open: Option<Visit>,
     /// Pages that led to the open one.
@@ -186,17 +231,36 @@ impl App {
                 add("✓ Accept request", Action::Bond(user(), Bond::Accept), true);
                 add("Decline", Action::Bond(user(), Bond::Decline), false);
             }
-            Relation::Sent => add("Request sent", Action::None, false),
+            Relation::Sent => add("Cancel request", Action::Bond(user(), Bond::Cancel), false),
             Relation::Stranger if !open.user.id.is_empty() => {
                 add("+ Add friend", Action::Bond(user(), Bond::Invite), true);
             }
             _ => {}
         }
-        if let Ok(url) = Api::profile_url(&open.user.name) {
+        if self.limited() {
+            add("Sign in on gog.com", Action::Website, true);
+        } else if let Ok(url) = Api::profile_url(&open.user.name) {
             add("Open on gog.com", Action::Link(url), false);
         }
         add("← All friends", Action::AllFriends, false);
         bar
+    }
+
+    /// Something is missing on the open tab that the website may show to the
+    /// user, but not to strangers.
+    pub fn limited(&self) -> bool {
+        let Some(open) = self.social.open.as_ref().filter(|_| !self.social.website) else {
+            return false;
+        };
+        let profile = self.social.profile(&open.user).and_then(Load::ready);
+        match open.tab {
+            Tab::Profile => profile.is_some_and(|p| p.hidden),
+            Tab::Circle => profile.is_some_and(|p| p.friends.is_empty()),
+            Tab::Games => {
+                matches!(self.social.games.get(&open.user.id), Some(Load::Ready(None)))
+            }
+            _ => false,
+        }
     }
 
     pub fn friends_bar(&self) -> Vec<Button> {
@@ -279,7 +343,7 @@ impl App {
         let same = |v: &Visit| v.user.name.eq_ignore_ascii_case(&user.name);
         if !self.social.open.as_ref().is_some_and(same) {
             let zone = match self.relation(&user) {
-                Relation::Friend | Relation::Myself => Zone::Tabs,
+                Relation::Friend | Relation::Myself | Relation::Sent => Zone::Tabs,
                 _ => Zone::Bar,
             };
             let view = View { zone, ..View::default() };
@@ -296,6 +360,7 @@ impl App {
 
     pub fn leave_visit(&mut self) {
         self.social.open = self.social.trail.pop();
+        self.load_visit();
         self.clamp();
     }
 
@@ -545,6 +610,37 @@ impl App {
             self.load_visit();
         }
         self.clamp();
+    }
+
+    pub fn on_friend_games(&mut self, id: String, games: Answer<Option<FriendGames>>) {
+        self.social.games.insert(id, games.into());
+        self.sort_games(self.social.sort);
+        self.clamp();
+    }
+
+    /// Sort all lists of games that are there, and start at the top.
+    pub fn sort_games(&mut self, sort: GameSort) {
+        let mine: HashSet<String> = self.library.games.iter().map(|g| g.id.clone()).collect();
+        self.social.sort = sort;
+        for games in self.social.games.values_mut() {
+            if let Load::Ready(Some(g)) = games {
+                sort.apply(&mut g.games, &mine);
+            }
+        }
+        if let Some(open) = self.social.open.as_mut().filter(|v| v.tab == Tab::Games) {
+            open.view.item = 0;
+            open.view.scroll = 0;
+        }
+    }
+
+    pub fn on_website(&mut self, signed_in: bool) {
+        let before = std::mem::replace(&mut self.social.website, signed_in);
+        if signed_in && !before {
+            // Everything so far is what strangers see.
+            self.social.profiles.clear();
+            self.social.games.clear();
+            self.load_visit();
+        }
     }
 
     pub fn on_messages(

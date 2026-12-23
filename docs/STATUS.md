@@ -2,7 +2,7 @@
 
 Last update: 2026-12-23. All eight phases are implemented. The maintainer uses
 gogtty with a real account, on a desktop and on a console, and reports that it
-works. That does not include the chat, friend requests and the new profiles yet. The lists below are about the tests made during development.
+works. That includes the chat, but not everything about friends yet, see below. The lists below are about the tests made during development.
 
 | Phase | State |
 |---|---|
@@ -38,6 +38,9 @@ works. That does not include the chat, friend requests and the new profiles yet.
 - Resolutions and refresh rates of the connected monitors
 - The website sign-in page that comes before the checkout, signed out
 - Reading a public profile, without an account
+- The answers with friends, chats and open requests of a real account
+- Handing the session of gog.com over from the browser window, signed out. It
+  arrives, and gogtty refuses it because nobody is signed in
 - The server for live news: connection and answer to a wrong token
 
 ## Tested with stand-ins
@@ -47,6 +50,8 @@ works. That does not include the chat, friend requests and the new profiles yet.
 - Chat with history, unread messages, live news and the way without them, friend
   requests, who is online (local server that imitates GOG). The formats come
   from GOG's website and SDK
+- Profiles that need the session of gog.com, from the button to the end of the
+  session (same server, a script in place of the browser)
 - Signing in with a phone: page, wrong and right codes, closing again
 - Mouse speed per game: arrives in the gamescope command line
 - Whole life of a game in a pseudo-terminal: login by pasted address, install,
@@ -60,7 +65,9 @@ works. That does not include the chat, friend requests and the new profiles yet.
 
 ## Not covered by these tests
 
-- Chat and friend requests with a real account
+- Cancelling a friend request on the real GOG. No route for it is documented.
+  gogtty checks the list afterwards and says so if the request is still there
+- Profiles of friends with a real, signed-in session of gog.com
 - Achievements and cloud saves with a real account
 - Checkout without signing in again. It needs a signed-in browser
 - Frame limit and mouse speed in a real game

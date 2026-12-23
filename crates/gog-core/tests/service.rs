@@ -151,6 +151,19 @@ async fn friends_and_requests() {
     assert_eq!(again, "You already sent this user a request");
     assert!(api.invite("7").await.unwrap_err().to_string().contains("already friends"));
 
+    // The server decides how to cancel, and whether it does.
+    for route in ["friends", "invites"] {
+        w.mock.lock().social.cancel = route;
+        api.cancel_invite("9").await.unwrap();
+        assert!(api.invites(true).await.unwrap().is_empty(), "{route}");
+        assert!(api.cancel_invite("9").await.unwrap_err().to_string().contains("not open"));
+        api.invite("9").await.unwrap();
+    }
+    w.mock.lock().social.cancel = "";
+    assert!(api.cancel_invite("9").await.is_err());
+    assert!(api.cancel_invite("7").await.is_err(), "never ends a friendship");
+    assert_eq!(names(&api.friends().await.unwrap()), ["Ada", "zoe"]);
+
     api.accept_invite("10").await.unwrap();
     assert_eq!(names(&api.friends().await.unwrap()), ["Ada", "Eve", "zoe"]);
     assert!(api.invites(false).await.unwrap().is_empty());
@@ -191,7 +204,9 @@ async fn profiles() {
     assert_eq!(p.activities[0].game.as_ref().unwrap().0, "Mock Quest");
 
     let games = api.friend_games(&p.user).await.unwrap().unwrap();
-    assert_eq!((games.total, games.games[0].seconds), (2, 5400));
+    let titles: Vec<&str> = games.games.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(titles, ["Mock Quest", "Never Played", "Another Quest"], "all pages");
+    assert_eq!((games.total, games.games[0].seconds), (3, 5400));
     assert_eq!(games.games[0].achievements, Some(50.0));
     assert!(games.games[0].last_played > 0 && games.games[1].last_played == 0);
 
@@ -200,6 +215,41 @@ async fn profiles() {
     assert!(api.friend_games(&hidden.user).await.unwrap().is_none());
     let error = api.profile("nobody").await.unwrap_err().to_string();
     assert_eq!(error, "There is no GOG user called nobody");
+}
+
+/// With the session of the website, friends see more than strangers.
+#[tokio::test]
+async fn profiles_for_friends() {
+    let w = World::new().await;
+    let api = &w.installer.api;
+    let user = api.user().await.unwrap();
+    assert_eq!(user.id, "42", "the id chats and lists use, not the website's");
+    let file = w.installer.paths.website();
+    assert!(!api.on_website() && api.profile("tester").await.unwrap().hidden);
+    for bad in ["", "session=\n"] {
+        assert!(api.enter_website(bad).await.is_err());
+    }
+    w.mock.lock().social.logged_out = true;
+    let error = api.enter_website(mock::social::SESSION).await.unwrap_err().to_string();
+    assert_eq!(error, "You are not signed in on gog.com");
+    assert!(!api.on_website() && !file.exists());
+
+    w.mock.lock().social.logged_out = false;
+    api.enter_website(mock::social::SESSION).await.unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    for name in ["zoe", "tester"] {
+        let p = api.profile(name).await.unwrap();
+        assert!(!p.hidden && p.recent[0].seconds == 5400, "{name}");
+        assert_eq!(api.friend_games(&p.user).await.unwrap().unwrap().games.len(), 3);
+    }
+    // Some hide their profile from everybody. That does not end the session.
+    assert!(api.profile("Eve").await.unwrap().hidden && api.on_website());
+
+    // The website ends sessions at some point.
+    w.mock.lock().social.logged_out = true;
+    assert!(api.profile("zoe").await.unwrap().hidden);
+    assert!(!api.on_website() && !file.exists());
 }
 
 #[tokio::test]

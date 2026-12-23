@@ -47,9 +47,10 @@ It is not affiliated with or endorsed by GOG sp. z o.o.
 
 - Chat with friends, with new messages and a counter for unread ones as they
   arrive
-- Find people by their GOG name, send, accept and decline friend requests
+- Find people by their GOG name, send, cancel, accept and decline friend requests
 - Profiles like on gog.com: picture, numbers, recently played games,
   achievements, activity, games and friends, as far as they are visible
+- Sort the games of a friend, see which ones you share
 - Who is online and what they play
 
 **Feel at home in the terminal**
@@ -123,6 +124,7 @@ tools for Windows games (about 600 MB).
 | Enter / Esc | open / back |
 | `/` | search |
 | `1` to `6`, Tab | switch the page |
+| `s` | sort the library, the store or the games of a friend |
 | `m` or right click | menu of the selected game |
 | `r` | reload |
 | `?` | all keys |
@@ -171,6 +173,10 @@ under Options.
 - While you are signed in, gogtty stays connected to GOG to receive messages and
   friend requests. It does not report you as online to GOG. Messages are not
   stored on your computer.
+- GOG shows many profiles only to visitors who are signed in on its website, even
+  your own. For that, choose "Sign in on gog.com" on a profile. gogtty then takes
+  the session of gog.com over from the window, stores it like the login token and
+  sends it to www.gog.com only. Signing out deletes it.
 - The purchase happens on GOG's own checkout page. gogtty opens it and reloads
   your library afterwards. The browser window keeps its own cookies, so that you
   do not have to sign in for every purchase. Signing out deletes them.

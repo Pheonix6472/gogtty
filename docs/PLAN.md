@@ -47,7 +47,8 @@ covers games that grab the keyboard, provided the user may read `/dev/input`.
 ### Login and purchase
 
 `gogtty-browser` shows the real pages from gog.com. It injects no scripts and
-does not look at page content. For login it waits for the redirect to
+does not look at page content. The session of the website stays in it, unless
+the user signs in there for profiles. For login it waits for the redirect to
 `embed.gog.com/on_login_success` and hands the one-time OAuth code to gogtty.
 A bar shows the current host so the user can see where they are typing.
 After a checkout window closes, gogtty refreshes the library.
@@ -72,11 +73,16 @@ covers the same updates with more traffic.
 | `chat.gog.com` | friends, rooms, messages |
 | `users.gog.com` | friend requests, names |
 | `presence.gog.com` | who is online |
-| `embed.gog.com/u/<name>` | profiles, from the data in the page |
+| `www.gog.com/u/<name>` | profiles, from the data in the page |
 | `notifications-pusher.gog.com` | WebSocket for news of all of these |
 
 The profile page carries its data as JSON for its own scripts. gogtty reads that
-and draws it, it runs no scripts. Without the WebSocket, an open chat asks for
+and draws it, it runs no scripts. These pages ignore the token of the API and
+show its owner what strangers see. If the user signs in on the website,
+`gogtty-browser` hands the cookies of www.gog.com over (`--session`), and the
+pages are loaded with them. gogtty forgets them when the website does.
+
+Without the WebSocket, an open chat asks for
 new messages every five seconds, and nothing is asked while no chat is open.
 Sending a message is never repeated automatically, so it cannot arrive twice.
 

@@ -41,6 +41,8 @@ pub enum Bond {
     Invite,
     Accept,
     Decline,
+    /// Take back an unanswered request.
+    Cancel,
     Remove,
 }
 
@@ -67,6 +69,8 @@ pub enum Request {
     /// Profile of the user with this name.
     Profile(String),
     FriendGames(Friend),
+    /// Sign in on gog.com to see what friends may see.
+    Website,
     /// Messages with a friend, by id. The newest ones or those before another.
     Messages {
         friend: String,
@@ -189,6 +193,8 @@ pub enum Event {
     Profile(String, Box<Answer<Profile>>),
     /// Friend id and games, `None` if they are hidden.
     FriendGames(String, Answer<Option<FriendGames>>),
+    /// Whether profiles are loaded with the session of the website.
+    Website(bool),
     /// The room and its messages.
     Messages {
         friend: String,

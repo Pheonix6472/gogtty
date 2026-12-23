@@ -64,6 +64,10 @@ impl Paths {
     pub fn auth(&self) -> PathBuf {
         self.data.join("auth.json")
     }
+    /// Session of www.gog.com.
+    pub fn website(&self) -> PathBuf {
+        self.data.join("website-session")
+    }
     pub fn log(&self) -> PathBuf {
         self.cache.join("gogtty.log")
     }

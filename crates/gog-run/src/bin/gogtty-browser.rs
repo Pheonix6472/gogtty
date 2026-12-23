@@ -2,7 +2,8 @@
 //!
 //! It shows pages and nothing else: no script is injected, no page content is
 //! read and nothing about it is logged. The only thing it looks at is the
-//! address, to show the host and to notice the end of the login.
+//! address, to show the host and to notice the end of the login. With
+//! `--session` it also hands the cookies of www.gog.com over to gogtty.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -11,10 +12,10 @@ use std::rc::Rc;
 use gtk::gdk;
 use gtk::prelude::*;
 use webkit2gtk::{
-    CookieManagerExt, CookiePersistentStorage, HardwareAccelerationPolicy, LoadEvent,
-    NavigationPolicyDecision, NavigationPolicyDecisionExt, PermissionRequestExt, PolicyDecisionExt,
-    PolicyDecisionType, Settings, SettingsExt, TLSErrorsPolicy, URIRequestExt, WebContext,
-    WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
+    CookieManager, CookieManagerExt, CookiePersistentStorage, HardwareAccelerationPolicy,
+    LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, PermissionRequestExt,
+    PolicyDecisionExt, PolicyDecisionType, Settings, SettingsExt, TLSErrorsPolicy, URIRequestExt,
+    WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
 };
 
 struct Args {
@@ -22,24 +23,28 @@ struct Args {
     login: Option<PathBuf>,
     /// Page to open as soon as the first one arrives on www.gog.com.
     then: Option<String>,
+    /// File for the session of www.gog.com. Written instead of opening a page.
+    session: Option<PathBuf>,
     url: String,
 }
 
 fn parse_args() -> Option<Args> {
     let (mut data, mut login, mut then, mut url) = (None, None, None, None);
+    let mut session = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data" => data = Some(args.next()?.into()),
             "--login" => login = Some(args.next()?.into()),
             "--then" => then = Some(args.next()?),
+            "--session" => session = Some(args.next()?.into()),
             _ => url = Some(arg),
         }
     }
     let url: String = url?;
     let secure = |u: &String| u.starts_with("https://");
     (secure(&url) && then.as_ref().is_none_or(secure)).then_some(())?;
-    Some(Args { data: data?, login, then, url })
+    Some(Args { data: data?, login, then, session, url })
 }
 
 /// Host to display, for secure addresses only.
@@ -61,11 +66,35 @@ struct Ui {
     address: gtk::Label,
     login: Option<PathBuf>,
     then: Rc<RefCell<Option<String>>>,
+    session: Rc<RefCell<Option<PathBuf>>>,
+    cookies: Option<CookieManager>,
+}
+
+/// Write the cookies the website would get, then end the program.
+fn hand_over(cookies: &CookieManager, file: PathBuf) {
+    let none = None::<&gtk::gio::Cancellable>;
+    cookies.cookies("https://www.gog.com/", none, move |found| {
+        let pairs = found.unwrap_or_default().into_iter().filter_map(|mut c| {
+            let (name, value) = (c.name()?, c.value()?);
+            Some(format!("{name}={value}"))
+        });
+        let header = pairs.collect::<Vec<_>>().join("; ");
+        if gog_core::paths::write_private(&file, header.as_bytes()).is_err() {
+            eprintln!("cannot hand the session over to gogtty");
+        }
+        gtk::main_quit();
+    });
 }
 
 impl Ui {
-    /// Continue with the page that waits for the sign-in, if there is one.
+    /// Do what waits for the end of the sign-in, if there is anything.
     fn go_on(&self, view: &WebView) -> bool {
+        if let Some(cookies) = &self.cookies
+            && let Some(file) = self.session.borrow_mut().take()
+        {
+            hand_over(cookies, file);
+            return true;
+        }
         let next = self.then.borrow_mut().take();
         if let Some(url) = &next {
             view.load_uri(url);
@@ -180,7 +209,9 @@ fn apply(s: &Settings) {
 
 fn main() {
     let Some(args) = parse_args() else {
-        eprintln!("usage: gogtty-browser --data DIR [--login FILE] [--then URL] https://…");
+        eprintln!(
+            "usage: gogtty-browser --data DIR [--login FILE] [--then URL] [--session FILE] https://…"
+        );
         std::process::exit(2);
     };
     // SAFETY: no other thread exists yet. The DMABUF renderer shows black
@@ -205,13 +236,15 @@ fn main() {
         download.cancel();
     });
     // Staying signed in on the website makes the checkout work later.
-    if let Some(cookies) = manager.cookie_manager() {
+    let cookies = manager.cookie_manager();
+    if let Some(cookies) = &cookies {
         let file = args.data.join("cookies.sqlite").display().to_string();
         cookies.set_persistent_storage(&file, CookiePersistentStorage::Sqlite);
     }
 
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
-    window.set_title(if args.login.is_some() { "gogtty: sign in" } else { "gogtty: GOG store" });
+    let signs_in = args.login.is_some() || args.session.is_some();
+    window.set_title(if signs_in { "gogtty: sign in" } else { "gogtty: GOG store" });
     window.set_default_size(1100, 850);
 
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -235,7 +268,9 @@ fn main() {
     window.add(&layout);
 
     let then = Rc::new(RefCell::new(args.then));
-    let ui = Ui { window: window.clone(), pages, address, login: args.login, then };
+    let session = Rc::new(RefCell::new(args.session));
+    let ui =
+        Ui { window: window.clone(), pages, address, login: args.login, then, session, cookies };
     let first = WebView::with_context(&context);
     ui.add(&first);
     first.load_uri(&args.url);

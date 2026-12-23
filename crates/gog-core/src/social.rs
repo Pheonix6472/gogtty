@@ -4,8 +4,9 @@
 //! the website and the Galaxy SDK use. Profiles are read from the data the
 //! website's profile page carries for its own scripts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use futures::stream::{self, StreamExt, TryStreamExt};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -16,6 +17,9 @@ use crate::util::{absolute_link, clean, rich_text};
 
 /// Messages per request.
 const PAGE: &str = "50";
+
+/// Pages of a list of games, with 50 on each.
+const MOST_PAGES: u64 = 60;
 
 /// Friend states of GOG.
 const INVITED: u8 = 1;
@@ -120,6 +124,33 @@ impl Api {
         Ok(())
     }
 
+    /// Take back a request that nobody has answered yet.
+    pub async fn cancel_invite(&self, id: &str) -> Result<()> {
+        // By now they may be friends, and nobody wants to end that.
+        if !self.is_invited(id).await? {
+            return Err(Error::other("This request is not open any more"));
+        }
+        // GOG documents no way to do this. The request was made by adding the
+        // friend, so removing the friend should undo it. If not, this is a
+        // request like the ones others sent. The list knows whether it worked.
+        let removed = self.remove_friend(id).await;
+        if !self.is_invited(id).await? {
+            return Ok(());
+        }
+        let declined = self.decline_invite(id).await;
+        if !self.is_invited(id).await? {
+            return Ok(());
+        }
+        removed.and(declined)?;
+        Err(Error::other("GOG did not cancel the request"))
+    }
+
+    async fn is_invited(&self, id: &str) -> Result<bool> {
+        let url = self.mine(&self.endpoints.users, &["sent_invites"]).await?;
+        let raw: Value = self.authed("friend requests", |c| c.get(&url)).await?;
+        Ok(people(&raw).iter().any(|p| p.id == id))
+    }
+
     pub async fn remove_friend(&self, id: &str) -> Result<()> {
         let url = self.mine(&self.endpoints.users, &["friends", id]).await?;
         self.change(Method::DELETE, &url, None, "your friends").await?;
@@ -196,37 +227,53 @@ impl Api {
         Ok(format!("https://www.gog.com/u/{name}"))
     }
 
-    fn profile_address(&self, name: &str) -> Result<String> {
-        Ok(Self::profile_url(name)?.replace("https://www.gog.com", &self.endpoints.embed))
+    fn profile_path(name: &str) -> Result<String> {
+        Self::profile_url(name).map(|_| format!("/u/{name}"))
     }
 
     pub async fn profile(&self, name: &str) -> Result<Profile> {
-        let url = self.profile_address(name)?;
+        let path = Self::profile_path(name)?;
         let me = self.auth.user_id().await.unwrap_or_default();
-        match self.authed_text("the profile", |c| c.get(&url)).await {
+        let page = match self.profile_page(&path, "the profile").await {
             Err(Error::Http { status: 404, .. }) => {
-                Err(Error::Other(format!("There is no GOG user called {name}")))
+                return Err(Error::Other(format!("There is no GOG user called {name}")));
             }
-            page => parse_profile(&page?, &me)
-                .ok_or_else(|| Error::Format("a profile without a user".into())),
+            page => page?,
+        };
+        let profile = parse_profile(&page, &me)
+            .ok_or_else(|| Error::Format("a profile without a user".into()))?;
+        if profile.hidden || profile.friends.is_empty() {
+            self.check_website().await;
         }
+        Ok(profile)
     }
 
     /// Games on the profile of a user, as far as the signed-in user may see
     /// them. `None` if they are hidden.
     pub async fn friend_games(&self, friend: &Friend) -> Result<Option<FriendGames>> {
-        let page = self.profile_address(&friend.name)?;
-        let url = format!("{page}/games/stats?sort=recent_playtime&order=desc&page=1");
-        match self.authed::<Value>("the games", |c| c.get(&url)).await {
-            Err(Error::Http { status: 401 | 403 | 404, .. }) => Ok(None),
-            other => {
-                let raw = other?;
-                Ok(Some(FriendGames {
-                    games: played(&raw["_embedded"]["items"], &friend.id),
-                    total: raw["total"].as_u64().unwrap_or(0),
-                }))
+        let path = Self::profile_path(&friend.name)?;
+        let page = async |n: u64| -> Result<Value> {
+            let path = format!("{path}/games/stats?sort=recent_playtime&order=desc&page={n}");
+            let body = self.profile_page(&path, "the games").await?;
+            serde_json::from_str(&body).map_err(|e| Error::Format(format!("the games: {e}")))
+        };
+        let first = match page(1).await {
+            Err(Error::Http { status: 401 | 403 | 404, .. }) => {
+                self.check_website().await;
+                return Ok(None);
             }
+            first => first?,
+        };
+        let pages = first["pages"].as_u64().unwrap_or(1).min(MOST_PAGES);
+        let rest: Vec<Value> = stream::iter(2..=pages).map(&page).buffered(4).try_collect().await?;
+        let mut games = Vec::new();
+        for raw in std::iter::once(&first).chain(&rest) {
+            games.extend(played(&raw["_embedded"]["items"], &friend.id));
         }
+        // Somebody who plays right now moves games between the pages.
+        let mut known = HashSet::new();
+        games.retain(|g: &PlayedGame| known.insert(g.id.clone()));
+        Ok(Some(FriendGames { games, total: first["total"].as_u64().unwrap_or(0) }))
     }
 }
 
@@ -314,7 +361,11 @@ pub(crate) fn message(raw: &Value) -> Option<Message> {
     let invitation = raw["type"].as_str().is_some_and(|t| t.contains("invit"));
     Some(Message {
         id: text(&raw["id"])?,
-        sender: text(&sender).or_else(|| text(&sender["id"])).unwrap_or_default(),
+        // A user in the list, only the id in a notification.
+        sender: [&sender, &sender["user_id"], &sender["id"]]
+            .into_iter()
+            .find_map(text)
+            .unwrap_or_default(),
         text: match content.as_str() {
             Some(text) if !invitation => lines(text),
             _ => "[invitation to a game]".into(),
@@ -492,11 +543,13 @@ mod tests {
     #[test]
     fn messages_from_list_and_notification() {
         let a = message(&json!({"id": 5, "type": "chat_message", "content": "Hi\u{1b}[2J\nyou",
-                                "date": 1_777_629_600, "from": "7"}));
+                                "date": "2026-05-01T10:00:00+00:00",
+                                "from": {"user_id": "7", "username": "Ada", "is_employee": false}}));
         let b = message(&json!({"id": "5", "message_content": "Hi[2J\nyou", "sender_id": 7,
                                 "publish_date": "2026-05-01T10:00:00+0000", "room_id": "1"}));
         assert_eq!(a, b);
-        assert_eq!(a.unwrap().text, "Hi[2J\nyou");
+        let a = a.unwrap();
+        assert_eq!((a.sender.as_str(), a.text.as_str()), ("7", "Hi[2J\nyou"));
         let game = message(&json!({"id": 6, "type": "game_invitation", "content": "secret"}));
         assert_eq!(game.unwrap().text, "[invitation to a game]");
         assert!(message(&json!({"content": "no id"})).is_none());
