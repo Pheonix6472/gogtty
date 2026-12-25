@@ -17,13 +17,23 @@ tokio-util.workspace = true
 futures.workspace = true
 reqwest.workspace = true
 tracing.workspace = true
-libc.workspace = true
 md-5 = "0.11.0"
 crc32fast = "1"
 flate2 = "1.1.11"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 chrono = { version = "0.4.46", default-features = false, features = ["std", "clock"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Globalization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }
 
 [dev-dependencies]
 tempfile.workspace = true

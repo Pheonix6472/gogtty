@@ -1,20 +1,27 @@
 //! Builds launch plans and runs them, inside gamescope where needed.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::{process::Stdio, time::Instant};
 
+#[cfg(unix)]
 use gog_core::error::IoContext;
 use gog_core::models::Platform;
 use gog_core::paths::Paths;
 use gog_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::gamescope;
 use crate::plan::{Plan, Step};
 use crate::session::{Session, which};
 use crate::setup::Proton;
-use crate::task::PlayTask;
-use crate::{display, gamescope, vt};
+use crate::task::{PlayTask, split_windows};
+#[cfg(unix)]
+use crate::{display, vt};
+
+const NO_SCREEN: &str =
+    "There is no screen to open a window on. Start gogtty on a console or a desktop";
 
 /// Settings of one game.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +54,8 @@ pub fn limit_frames(step: &mut Step, platform: Platform, fps: u32, mangohud: boo
         step.env.entry(key.into()).or_insert_with(|| value.into());
     };
     match platform {
+        // Nothing between the game and the graphics driver could do it.
+        Platform::Windows if cfg!(windows) => false,
         // Read by DXVK (Direct3D 8 to 11) and VKD3D (Direct3D 12).
         Platform::Windows => {
             set("DXVK_FRAME_RATE", &value);
@@ -76,8 +85,15 @@ fn inside(runner: Option<String>, mut argv: Vec<String>) -> Vec<String> {
     argv
 }
 
-/// Split like a shell, without expanding anything.
+/// Split like a shell, without expanding anything. On Windows only double
+/// quotes are special, paths contain backslashes there.
 pub fn split_words(s: &str, what: &str) -> Result<Vec<String>> {
+    if cfg!(windows) && s.matches('"').count().is_multiple_of(2) {
+        return Ok(split_windows(s));
+    }
+    if cfg!(windows) {
+        return Err(Error::other(format!("Unbalanced quotes in {what}")));
+    }
     shell_words::split(s).map_err(|_| Error::other(format!("Unbalanced quotes in {what}")))
 }
 
@@ -89,9 +105,16 @@ pub fn game_step(
     proton: Option<&Proton>,
 ) -> Result<Step> {
     let mut argv = vec![task.program.display().to_string()];
-    argv.extend(task.args.iter().cloned());
-    argv.extend(split_words(&options.arguments, "the arguments")?);
+    let extra = split_words(&options.arguments, "the arguments")?;
+    if !cfg!(windows) {
+        argv.extend(task.args.iter().cloned().chain(extra));
+    }
     let mut step = match platform {
+        Platform::Windows if cfg!(windows) => {
+            let line = format!("{} {}", task.line, options.arguments).trim().to_owned();
+            let home = Some(task.home.clone());
+            Step { label: task.name.clone(), argv, line, home, ..Step::default() }
+        }
         Platform::Linux => {
             Step { label: task.name.clone(), argv, wait_for_children: true, ..Step::default() }
         }
@@ -101,11 +124,15 @@ pub fn game_step(
         }
     };
     let mut wrapper = split_words(&options.wrapper, "the wrapper")?;
-    if let Some(first) = wrapper.first()
-        && which(first).is_none()
-        && !Path::new(first).is_file()
-    {
-        return Err(Error::other(format!("The wrapper {first} is not installed")));
+    if let Some(first) = wrapper.first_mut() {
+        match which(first) {
+            // Windows only finds programs by itself if they end in .exe.
+            Some(found) if cfg!(windows) => *first = found.display().to_string(),
+            None if !Path::new(first).is_file() => {
+                return Err(Error::other(format!("The wrapper {first} is not installed")));
+            }
+            _ => {}
+        }
     }
     wrapper.append(&mut step.argv);
     step.argv = wrapper;
@@ -138,13 +165,27 @@ pub struct Runner<'a> {
 }
 
 impl Runner<'_> {
+    /// Run `plan` and wait.
+    #[cfg(windows)]
+    pub async fn run(&self, plan: Plan) -> Result<Finished> {
+        if *self.session == Session::Remote {
+            return Err(Error::other(NO_SCREEN));
+        }
+        tracing::info!("starting {:?}", plan.main.argv);
+        let (tell, done) = tokio::sync::oneshot::channel();
+        // Not a thread of the runtime, that would wait for the game at the end.
+        std::thread::spawn(move || {
+            let _ = tell.send(crate::process::run(&plan));
+        });
+        done.await.unwrap_or_else(|_| Err(Error::other("The game could not start")))
+    }
+
     /// Run `plan` and wait. On a TTY the caller must have released the terminal.
+    #[cfg(unix)]
     pub async fn run(&self, mut plan: Plan) -> Result<Finished> {
         let in_gamescope = match self.session {
             Session::Remote => {
-                return Err(Error::other(
-                    "There is no screen to open a window on. Start gogtty on a console or a desktop",
-                ));
+                return Err(Error::other(NO_SCREEN));
             }
             Session::Tty(_) => true,
             Session::Desktop => self.use_gamescope,
@@ -254,11 +295,31 @@ mod tests {
             name: "G".into(),
             program: "/g/game.exe".into(),
             args: vec!["-a".into()],
+            line: "-a".into(),
             cwd: "/g".into(),
+            home: "/g".into(),
             primary: true,
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn command_lines_stay_as_they_are() {
+        let options = GameOptions {
+            arguments: r#"-b "c d\""#.into(),
+            environment: r#"A=1 B="C:\x y""#.into(),
+            wrapper: "cmd /c".into(),
+            ..GameOptions::default()
+        };
+        let step = game_step(&task(), Platform::Windows, &options, None).unwrap();
+        assert!(step.argv[0].ends_with("cmd.exe"));
+        assert_eq!(step.argv[1..], ["/c", "/g/game.exe"]);
+        assert_eq!(step.line, r#"-a -b "c d\""#);
+        assert_eq!(step.env["B"], r"C:\x y");
+        assert_eq!(step.home, Some("/g".into()));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn wrapper_arguments_and_environment() {
         let options = GameOptions {
@@ -273,6 +334,7 @@ mod tests {
         assert!(step.wait_for_children);
     }
 
+    #[cfg(unix)]
     #[test]
     fn frame_limits() {
         let options =
@@ -289,7 +351,7 @@ mod tests {
     #[test]
     fn mistakes_are_reported() {
         let run = |o| game_step(&task(), Platform::Linux, &o, None).unwrap_err().to_string();
-        let o = GameOptions { arguments: "'x".into(), ..Default::default() };
+        let o = GameOptions { arguments: "\"x".into(), ..Default::default() };
         assert!(run(o).contains("quotes"));
         let o = GameOptions { wrapper: "no-such-tool".into(), ..Default::default() };
         assert!(run(o).contains("no-such-tool"));
@@ -297,6 +359,7 @@ mod tests {
         assert!(run(o).contains("NAME=value"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn windows_games_go_through_umu() {
         let proton = Proton::new("/u/umu-run".into(), Path::new("/p"), Path::new("/pfx"), "5");

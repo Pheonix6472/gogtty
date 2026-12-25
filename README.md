@@ -4,7 +4,7 @@
 
 # gogtty
 
-**Your GOG library in the terminal, on any desktop or on a bare Linux console.**
+**Your GOG library in the terminal: on any Linux desktop, on a bare console, and on Windows.**
 
 [Install](#install) · [Use](#use) · [Your data](#your-data) · [Troubleshooting](#troubleshooting) · [Development](#development)
 
@@ -16,7 +16,8 @@ gogtty is an **unofficial** GOG client with a full-screen text interface. It
 installs, updates and starts your games, shows the store and keeps track of your
 wishlist. It needs no display manager and no desktop: on a console, every game
 gets its own [gamescope](https://github.com/ValveSoftware/gamescope), and when
-the game ends you are back in gogtty.
+the game ends you are back in gogtty. On Windows it is a single file that runs in
+Windows Terminal.
 
 It is not affiliated with or endorsed by GOG sp. z o.o.
 
@@ -24,9 +25,10 @@ It is not affiliated with or endorsed by GOG sp. z o.o.
 
 **Play**
 
-- Native Linux games, and Windows games through GE-Proton and umu-launcher
-- Frame rate limit, resolution and mouse speed for every game. The default is
-  the maximum of your monitor
+- Native Linux games, and Windows games through GE-Proton and umu-launcher. On
+  Windows, games start directly
+- Frame rate limit, resolution and mouse speed for every game, on Linux. The
+  default is the maximum of your monitor
 - Cloud saves for Windows versions, with backups and a question on conflicts
 - Achievements through [comet](https://github.com/imLinguin/comet)
 
@@ -86,7 +88,29 @@ their owners. gogtty does not contain them, it loads them from GOG.
 
 ## Install
 
-gogtty runs on Linux on x86_64.
+gogtty runs on Linux and Windows on x86_64.
+
+### Windows
+
+Windows 10 or 11:
+
+1. Download [gogtty.exe](https://github.com/Pheonix6472/gogtty/releases/latest/download/gogtty.exe)
+   and put it wherever you like. There is nothing to install.
+2. Open it, best in Windows Terminal. Windows 11 has it, for Windows 10 it is in
+   the Microsoft Store.
+
+The file is not signed, so Windows warns about an unknown publisher at the first
+start: More info > Run anyway. To check the download, compare its SHA-256 digest
+with the one on the [page of the release](https://github.com/Pheonix6472/gogtty/releases/latest):
+
+```powershell
+Get-FileHash gogtty.exe
+```
+
+GOG's sign-in page needs the WebView2 runtime, which Windows 11 and up-to-date
+Windows 10 have. To update gogtty, replace the file.
+
+### Linux
 
 If you used `./install.sh` before, run `./install.sh --uninstall` first.
 Otherwise the old copy in `~/.local/bin` starts instead of the package. Your
@@ -95,7 +119,7 @@ games and settings stay.
 Add the package source once. After that, gogtty is updated together with the
 rest of your system, there is nothing to download by hand.
 
-### Arch Linux
+#### Arch Linux
 
 ```sh
 curl -fsSLo /tmp/gogtty.asc https://pheonix6472.github.io/gogtty/gogtty.asc
@@ -109,7 +133,7 @@ sudo pacman -Syu gogtty
 [packaging/aur](packaging/aur/PKGBUILD) and waits for the AUR to accept new
 accounts again.
 
-### Debian, Ubuntu
+#### Debian, Ubuntu
 
 Debian 12, Ubuntu 22.04 or newer:
 
@@ -122,21 +146,21 @@ sudo apt install gogtty
 Debian 13, Ubuntu 22.04 and Ubuntu 24.04 have no gamescope. Without it, gogtty
 works on a desktop, but cannot start games on a console.
 
-### Fedora
+#### Fedora
 
 ```sh
 sudo curl -fsSLo /etc/yum.repos.d/gogtty.repo https://pheonix6472.github.io/gogtty/gogtty.repo
 sudo dnf install gogtty
 ```
 
-### openSUSE Tumbleweed
+#### openSUSE Tumbleweed
 
 ```sh
 sudo zypper addrepo https://pheonix6472.github.io/gogtty/gogtty.repo
 sudo zypper install gogtty
 ```
 
-### NixOS
+#### NixOS
 
 Try it without installing. The first start builds it, which takes a few minutes:
 
@@ -159,7 +183,7 @@ To install it, add the flake to yours. Updates come with `nix flake update`.
 gamescope, MangoHud and umu-launcher come with it. Native games run in an
 environment with the usual folders and libraries, because NixOS has none.
 
-### From source
+#### From source
 
 | Needed | For |
 |---|---|
@@ -186,8 +210,12 @@ git pull && ./install.sh
 
 `./install.sh --uninstall` removes the program. Your games and settings stay.
 
+### What has been tested
+
 gogtty is developed and used on Arch Linux. On the other distributions, only
-installing and starting it has been tested, not playing. Reports are welcome.
+installing and starting it has been tested, not playing. On Windows, everything
+but a real account and a real game has been tested, see
+[docs/STATUS.md](docs/STATUS.md). Reports are welcome.
 
 ## Use
 
@@ -196,8 +224,8 @@ gogtty          # start
 gogtty --demo   # look around without network and account
 ```
 
-An assistant helps with the first steps: sign in, choose a folder, download the
-tools for Windows games (about 600 MB).
+An assistant helps with the first steps: sign in, choose a folder, and on Linux
+download the tools for Windows games (about 600 MB).
 
 | Key | Action |
 |---|---|
@@ -214,8 +242,16 @@ tools for Windows games (about 600 MB).
 | **Super+Q** | close a game or a GOG page, press again to force it |
 
 Super+Q works in gamescope, which means always on a console. On a desktop, your
-window manager's own shortcut applies. Alt+F4 is not used, because the Linux
-console switches to tty4 with it.
+window manager's own shortcut applies, on Windows Alt+F4. gogtty itself does not
+use Alt+F4, because the Linux console switches to tty4 with it.
+
+### On Windows
+
+- Some games need things such as DirectX or an entry in the registry. gogtty sets
+  them up before the first start, and Windows asks for permission.
+- When you sign in with a phone, the Windows firewall asks whether gogtty may use
+  the network. Allow it for private networks.
+- Without Windows Terminal, some signs look simpler.
 
 ### On a console
 
@@ -233,6 +269,9 @@ Without it, gogtty imitates the pictures with coloured blocks. Settings >
 Pictures turns them off.
 
 ### Frame rate, resolution and mouse
+
+This section is about Linux. On Windows, use the settings of the game or of the
+graphics driver.
 
 Games are limited to the refresh rate of the monitor. On a console they also
 get its full resolution and highest refresh rate. Change it on the game page
@@ -271,10 +310,17 @@ under Options.
 | `~/.local/share/gogtty` | database, login, Proton, prefixes, save backups |
 | `~/.cache/gogtty` | covers and logs |
 
+On Windows, games are in `%USERPROFILE%\Games\gogtty` and everything else is in
+`%LOCALAPPDATA%\gogtty`. The login token is protected by the access rights of
+your user folder there.
+
 ## Troubleshooting
 
 - **The sign-in window stays white or hangs:** choose "Use a browser on another
   device" instead.
+- **The sign-in window does not open on Windows:** install the
+  [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/),
+  or sign in with another device.
 - **The phone cannot open the page:** phone and computer have to be in the same
   network. A VPN or a firewall can block the connection. F2 shows a way without
   the page.
@@ -283,7 +329,7 @@ under Options.
   another monitor.
 - **Broken covers on a console:** turn off Settings > Pictures.
 - **A game does not start:** its log is in the menu of the game (`m`). All logs
-  are in `~/.cache/gogtty`. Look through them for personal data before you post
+  are in `~/.cache/gogtty`, on Windows in `%LOCALAPPDATA%\gogtty\cache`. Look through them for personal data before you post
   them in an issue.
 
 ## Limits
@@ -302,6 +348,9 @@ cargo test -p gog-core --test live -- --ignored         # real GOG, no account
 GOGTTY_TEST_DIR=/some/dir \
   cargo test -p gog-run --test live -- --ignored        # real Proton, 600 MB
 ```
+
+On Windows, Rust and the C++ build tools of Visual Studio are enough.
+`cargo build --release -p gog-tui` makes `target\release\gogtty.exe`.
 
 | Crate | Content |
 |---|---|

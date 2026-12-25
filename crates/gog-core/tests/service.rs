@@ -67,6 +67,14 @@ fn check_quest(root: &Path, build: usize) {
     }
 }
 
+/// Nobody else can read the file. On Windows its directory takes care of that.
+fn assert_private(file: &Path) {
+    let info = file.metadata().unwrap();
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&info.permissions()) & 0o777, 0o600);
+    assert!(info.is_file());
+}
+
 #[tokio::test]
 async fn login_and_account() {
     let w = World::new().await;
@@ -81,10 +89,7 @@ async fn login_and_account() {
     w.mock.lock().tokens += 1;
     assert_eq!(api.owned_ids().await.unwrap().len(), 3);
 
-    // The token file is private.
-    use std::os::unix::fs::PermissionsExt;
-    let mode = w.installer.paths.auth().metadata().unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    assert_private(&w.installer.paths.auth());
 
     // A second client starts logged in.
     let again = Api::new(&w.installer.paths, api.endpoints.clone()).unwrap();
@@ -236,8 +241,7 @@ async fn profiles_for_friends() {
 
     w.mock.lock().social.logged_out = false;
     api.enter_website(mock::social::SESSION).await.unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_private(&file);
     for name in ["zoe", "tester"] {
         let p = api.profile(name).await.unwrap();
         assert!(!p.hidden && p.recent[0].seconds == 5400, "{name}");
@@ -359,6 +363,7 @@ async fn windows_game_life_cycle() {
     assert_eq!(w.installer.db.installed("1001").unwrap(), None);
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn linux_game() {
     use std::os::unix::fs::PermissionsExt;

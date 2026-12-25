@@ -10,7 +10,8 @@ publish.workspace = true
 
 [features]
 default = ["browser"]
-# The kiosk browser needs GTK 3 and WebKitGTK 4.1.
+# The kiosk browser needs GTK 3 and WebKitGTK 4.1. On Windows it is part of
+# gogtty and uses WebView2, with or without this.
 browser = ["dep:gtk", "dep:webkit2gtk"]
 
 [dependencies]
@@ -19,23 +20,41 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-libc.workspace = true
 reqwest.workspace = true
 shell-words.workspace = true
 sha2.workspace = true
 flate2 = "1.1.11"
 tar = "0.4.47"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 x11rb = { version = "0.14.0", features = ["xtest"] }
 evdev = "0.13.2"
 gtk = { version = "0.19.0", features = ["v3_24"], optional = true }
 webkit2gtk = { version = "3.1.0", features = ["v2_40"], optional = true }
 drm = "0.15.0"
 
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [dev-dependencies]
 tempfile.workspace = true
 
 [[bin]]
 name = "gogtty-browser"
-path = "src/bin/gogtty-browser.rs"
+path = "src/bin/gogtty-browser/main.rs"
 required-features = ["browser"]

@@ -181,7 +181,11 @@ impl Demo {
     pub fn new(tx: UnboundedSender<Event>, fresh: bool) -> Self {
         let mut s = State {
             settings: Settings {
-                library: "/home/player/Games/gogtty".into(),
+                library: if cfg!(windows) {
+                    r"C:\Users\player\Games\gogtty".into()
+                } else {
+                    "/home/player/Games/gogtty".into()
+                },
                 setup_done: !fresh,
                 ..Settings::default()
             },
@@ -197,6 +201,7 @@ impl Demo {
                 ("12", Platform::Linux, 0.0, 0),
                 ("15", Platform::Windows, 6.4, 40),
             ] {
+                let platform = if cfg!(windows) { Platform::Windows } else { platform };
                 install(&mut s, id, platform, "en-US");
                 if days > 0 {
                     s.playtimes.insert(
@@ -262,7 +267,8 @@ impl Demo {
     fn tools(&self, busy: Option<(Tool, u64, u64)>) {
         let versions = {
             let s = self.lock();
-            Tool::ALL.map(|t| (t, s.tools.contains(t.label()).then(|| "demo".into()))).to_vec()
+            let version = |t: &Tool| s.tools.contains(t.label()).then(|| "demo".into());
+            Tool::ALL.iter().map(|t| (*t, version(t))).collect()
         };
         self.send(Event::Tools(ToolState { versions, busy }));
     }

@@ -1,4 +1,4 @@
-//! Opens GOG's pages in `gogtty-browser`.
+//! Opens GOG's pages in `gogtty-browser`, which is part of gogtty on Windows.
 
 use std::path::{Path, PathBuf};
 
@@ -28,8 +28,14 @@ pub const WEBSITE_LOGIN: &str = "https://login.gog.com/auth?client_id=4675527833
 &redirect_uri=https%3A%2F%2Fwww.gog.com%2Fon_login_success%3FreturnTo%3D%2F\
 &response_type=code&layout=default";
 
+/// Exit code of the browser on a Windows without WebView2.
+pub const NO_WEBVIEW: i32 = 3;
+
 /// The browser program, next to gogtty or in `PATH`.
 pub fn program(gogtty: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return Some(gogtty.to_owned());
+    }
     let beside = gogtty.with_file_name("gogtty-browser");
     if beside.is_file() { Some(beside) } else { crate::session::which("gogtty-browser") }
 }
@@ -44,11 +50,9 @@ pub async fn show(runner: &Runner<'_>, url: &str, purpose: Purpose) -> Result<Op
         .ok_or_else(|| Error::other("gogtty-browser is missing. Install gogtty again"))?;
     let result = runner.paths.runtime.join(format!("login-{}", std::process::id()));
     let _ = std::fs::remove_file(&result);
-    let mut argv = vec![
-        program.display().to_string(),
-        "--data".into(),
-        runner.paths.browser().display().to_string(),
-    ];
+    let mut argv = vec![program.display().to_string()];
+    argv.extend(cfg!(windows).then(|| "browser".into()));
+    argv.extend(["--data".into(), runner.paths.browser().display().to_string()]);
     if purpose == Purpose::Login {
         argv.extend(["--login".into(), result.display().to_string()]);
     }
@@ -66,6 +70,11 @@ pub async fn show(runner: &Runner<'_>, url: &str, purpose: Purpose) -> Result<Op
     let finished = runner.run(Plan { main, log, ..Plan::default() }).await?;
     let code = std::fs::read_to_string(&result).ok().filter(|c| !c.is_empty());
     let _ = std::fs::remove_file(&result);
+    if finished.code == Some(NO_WEBVIEW) {
+        return Err(Error::other(
+            "Microsoft Edge WebView2 is missing. Get it from https://aka.ms/webview2",
+        ));
+    }
     if code.is_none() && !matches!(finished.code, Some(0)) {
         return Err(Error::other("The browser window ended unexpectedly. See browser.log"));
     }

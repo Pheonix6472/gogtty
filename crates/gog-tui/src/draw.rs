@@ -500,7 +500,7 @@ impl App {
         match self.installed(&g.id) {
             Some(i) if i.update_available.is_some() => ("↑ Update".into(), t.warn),
             Some(_) => ("● Installed".into(), t.good),
-            None if g.linux => ("Linux".into(), t.dim),
+            None if g.linux && !cfg!(windows) => ("Linux".into(), t.dim),
             None => ("Windows".into(), t.dim),
         }
     }
@@ -1051,7 +1051,9 @@ impl App {
                     Span::raw(format!(" {}", self.price(&p.final_price))).bold(),
                 ])],
                 _ => vec![Line::styled(
-                    if item.systems.iter().any(|s| s == "linux") {
+                    if cfg!(windows) {
+                        "Windows"
+                    } else if item.systems.iter().any(|s| s == "linux") {
                         "Windows and Linux"
                     } else {
                         "Windows, runs through Proton"
@@ -1558,9 +1560,14 @@ impl App {
                 ),
             ),
             3 => {
-                let mut s = "Windows games need a few tools. They go to your data folder, nothing \
-                             is installed system-wide. The download is about 600 MB.\n"
-                    .to_owned();
+                let mut s = if cfg!(windows) {
+                    "Achievements and playtime need a small tool. It goes to your data folder, \
+                     nothing is installed system-wide.\n"
+                } else {
+                    "Windows games need a few tools. They go to your data folder, nothing \
+                     is installed system-wide. The download is about 600 MB.\n"
+                }
+                .to_owned();
                 for (tool, version) in &self.tools.versions {
                     let state = match (&self.tools.busy, version) {
                         (Some((t, done, total)), _) if t == tool => {

@@ -14,7 +14,11 @@ pub struct PlayTask {
     pub name: String,
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// The arguments as GOG has written them.
+    pub line: String,
     pub cwd: PathBuf,
+    /// Folder of the game.
+    pub home: PathBuf,
     pub primary: bool,
 }
 
@@ -53,7 +57,9 @@ pub fn play_tasks(game: &Installed) -> Result<Vec<PlayTask>> {
             name: game.title.clone(),
             program,
             args: Vec::new(),
+            line: String::new(),
             cwd: game.path.clone(),
+            home: game.path.clone(),
             primary: true,
         }]);
     }
@@ -71,11 +77,14 @@ pub fn play_tasks(game: &Installed) -> Result<Vec<PlayTask>> {
                 Some(dir) => resolve_case(&game.path, &safe_relative(dir).ok()?),
                 None => program.parent()?.to_path_buf(),
             };
+            let line = t.arguments.unwrap_or_default();
             Some(PlayTask {
                 name: if t.name.is_empty() { game.title.clone() } else { t.name },
                 program,
-                args: split_windows(t.arguments.as_deref().unwrap_or("")),
+                args: split_windows(&line),
+                line,
                 cwd,
+                home: game.path.clone(),
                 primary: t.is_primary,
             })
         })
@@ -155,8 +164,12 @@ mod tests {
         };
         let tasks = play_tasks(&game).unwrap();
         assert_eq!(tasks.len(), 2);
-        assert_eq!(tasks[0].program, dir.path().join("Bin/Game.exe"));
-        assert_eq!(tasks[0].cwd, dir.path().join("Bin"));
+        let same = |a: &Path, b: &str| {
+            assert_eq!(a.canonicalize().unwrap(), dir.path().join(b).canonicalize().unwrap());
+        };
+        same(&tasks[0].program, "Bin/Game.exe");
+        same(&tasks[0].cwd, "Bin");
+        assert_eq!((&*tasks[0].line, &*tasks[0].home), ("-x", dir.path()));
         assert_eq!(tasks[1].name, "Setup");
     }
 }

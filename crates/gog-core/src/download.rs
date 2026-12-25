@@ -7,7 +7,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -24,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, IoContext, Result};
 use crate::links::LinkProvider;
 use crate::manifest::{Chunk, Entry, Manifest, Source, galaxy_path, linux};
+use crate::system;
 use crate::util::{free_space, hex, human_size, resolve_case};
 
 const ATTEMPTS: usize = 6;
@@ -313,7 +313,7 @@ impl Job<'_> {
                         if let Some(data) =
                             old.zip(source).and_then(|(old, from)| read_chunk(&old, from, &c))
                         {
-                            f.write_all_at(&data, at).at(&part)?;
+                            system::write_all_at(&f, &data, at).at(&part)?;
                             return Ok(true);
                         }
                         Ok(false)
@@ -336,6 +336,8 @@ impl Job<'_> {
             .await?;
 
         set_mode(&part, entry.executable)?;
+        // Some file systems on Windows do not replace open files.
+        drop((file, old));
         std::fs::rename(&part, dest).at(dest)?;
         Ok(true)
     }
@@ -494,7 +496,7 @@ fn matches_on_disk(entry: &Entry, dest: &Path) -> bool {
 
 fn read_chunk(file: &File, at: u64, chunk: &Chunk) -> Option<Vec<u8>> {
     let mut data = vec![0; usize::try_from(chunk.size).ok()?];
-    file.read_exact_at(&mut data, at).ok()?;
+    system::read_exact_at(file, &mut data, at).ok()?;
     (hex(Md5::digest(&data)) == chunk.md5).then_some(data)
 }
 
@@ -535,7 +537,7 @@ fn unpack_chunk(data: &[u8], chunk: &Chunk, file: &File, at: u64, name: &Path) -
     if plain.len() as u64 != chunk.size || hex(Md5::digest(&plain)) != chunk.md5 {
         return Err(bad());
     }
-    file.write_all_at(&plain, at).at(name)
+    system::write_all_at(file, &plain, at).at(name)
 }
 
 fn check_whole(entry: &Entry, dest: &Path) -> Result<bool> {
@@ -680,8 +682,7 @@ impl Sink {
 }
 
 fn set_mode(path: &Path, executable: bool) -> Result<()> {
-    let mode = if executable { 0o755 } else { 0o644 };
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).at(path)
+    system::set_executable(path, executable).at(path)
 }
 
 fn write_link(root: &Path, rel: &Path, dest: &Path, target: &str) -> Result<bool> {
@@ -703,7 +704,7 @@ fn write_link(root: &Path, rel: &Path, dest: &Path, target: &str) -> Result<bool
         return Ok(false);
     }
     let _ = std::fs::remove_file(dest);
-    std::os::unix::fs::symlink(target, dest).at(dest)?;
+    system::symlink(target, dest).at(dest)?;
     Ok(true)
 }
 

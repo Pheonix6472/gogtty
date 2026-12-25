@@ -33,7 +33,6 @@ use gog_run::session::Session;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui_image::picker::Picker;
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::unbounded_channel;
 
 use app::App;
@@ -61,8 +60,15 @@ fn main() -> ExitCode {
         ["--demo"] => Some(false),
         ["--demo-setup"] => Some(true),
         // Started by gogtty itself, inside gamescope.
+        #[cfg(unix)]
         ["session", plan] => {
             return ExitCode::from(gog_run::supervisor::run(plan.as_ref()).clamp(0, 255) as u8);
+        }
+        // Started by gogtty itself, for the pages of GOG.
+        #[cfg(windows)]
+        ["browser", ..] => {
+            let args = std::env::args().skip(2);
+            return ExitCode::from(gog_run::webview::run(args).clamp(0, 255) as u8);
         }
         ["--version" | "-V"] => {
             println!("gogtty {}", env!("CARGO_PKG_VERSION"));
@@ -96,6 +102,11 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("gogtty: {e}");
+            #[cfg(windows)]
+            if gog_run::process::owns_terminal() {
+                eprintln!("\nPress Enter to close this window.");
+                let _ = std::io::stdin().read_line(&mut String::new());
+            }
             ExitCode::FAILURE
         }
     }
@@ -103,14 +114,9 @@ fn main() -> ExitCode {
 
 fn enter() -> std::io::Result<()> {
     enable_raw_mode()?;
-    execute!(
-        stdout(),
-        EnterAlternateScreen,
-        EnableMouseCapture,
-        EnableBracketedPaste,
-        SetTitle("gogtty"),
-        cursor::Hide
-    )
+    execute!(stdout(), EnterAlternateScreen, EnableMouseCapture, SetTitle("gogtty"), cursor::Hide)?;
+    // Pasted text arrives as ordinary keys on Windows.
+    if cfg!(windows) { Ok(()) } else { execute!(stdout(), EnableBracketedPaste) }
 }
 
 fn leave() {
@@ -118,11 +124,13 @@ fn leave() {
         stdout(),
         // On a console this also removes the pictures.
         Clear(ClearType::All),
-        DisableBracketedPaste,
         DisableMouseCapture,
         LeaveAlternateScreen,
         cursor::Show
     );
+    if !cfg!(windows) {
+        let _ = execute!(stdout(), DisableBracketedPaste);
+    }
     let _ = disable_raw_mode();
 }
 
@@ -152,6 +160,34 @@ fn start_log(paths: &Paths) -> std::io::Result<()> {
         .with_writer(std::sync::Mutex::new(file))
         .init();
     Ok(())
+}
+
+/// Completes when the system wants gogtty to end.
+#[cfg(unix)]
+fn asked_to_end() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())?;
+    let mut hup = signal(SignalKind::hangup())?;
+    Ok(async move {
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = hup.recv() => {}
+        }
+    })
+}
+
+/// Completes when the terminal window closes or Windows shuts down.
+#[cfg(windows)]
+fn asked_to_end() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::windows::{ctrl_close, ctrl_logoff, ctrl_shutdown};
+    let (mut close, mut logoff, mut shutdown) = (ctrl_close()?, ctrl_logoff()?, ctrl_shutdown()?);
+    Ok(async move {
+        tokio::select! {
+            _ = close.recv() => {}
+            _ = logoff.recv() => {}
+            _ = shutdown.recv() => {}
+        }
+    })
 }
 
 async fn run(demo: Option<bool>) -> Result<(), String> {
@@ -204,8 +240,8 @@ async fn run(demo: Option<bool>) -> Result<(), String> {
     let mut app = App::new(request_tx, theme, Images::new(canvas), session.clone(), settings);
     let mut input = Some(EventStream::new());
     let mut pointer = Pointer::open(&session);
-    let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
-    let mut hup = signal(SignalKind::hangup()).map_err(|e| e.to_string())?;
+    let end = asked_to_end().map_err(|e| e.to_string())?;
+    tokio::pin!(end);
 
     while !app.quit {
         pointer.speed(app.settings.mouse_ui);
@@ -269,8 +305,7 @@ async fn run(demo: Option<bool>) -> Result<(), String> {
                     None => std::future::pending().await,
                 }
             } => app.on_tick(),
-            _ = term.recv() => break,
-            _ = hup.recv() => break,
+            () = &mut end => break,
         }
         // Progress and covers come in bursts, one redraw is enough for them.
         while let Ok(event) = events.try_recv() {
@@ -319,7 +354,9 @@ fn open_painter(session: &Session) -> Option<pixels::Painter> {
 }
 
 fn single_instance(paths: &Paths) -> Result<std::fs::File, String> {
-    let file = std::fs::File::create(paths.runtime.join("lock")).map_err(|e| e.to_string())?;
+    let mut open = std::fs::File::options();
+    open.write(true).create(true).truncate(false);
+    let file = open.open(paths.runtime.join("lock")).map_err(|e| e.to_string())?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => {

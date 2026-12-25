@@ -1,10 +1,10 @@
 //! Downloads GE-Proton, umu-launcher and comet into the user's directory.
+//! Windows only needs comet.
 //!
 //! Each file comes from the project's GitHub release and has to match the
 //! SHA-256 digest GitHub publishes for it.
 
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -25,7 +25,9 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Self; 3] = [Self::Proton, Self::Umu, Self::Comet];
+    /// The ones this system needs.
+    pub const ALL: &[Self] =
+        if cfg!(windows) { &[Self::Comet] } else { &[Self::Proton, Self::Umu, Self::Comet] };
 
     pub fn label(self) -> &'static str {
         match self {
@@ -65,6 +67,7 @@ impl Tool {
                 asset.ends_with(".tar.gz") && !asset.contains("aarch64") && !asset.contains("arm64")
             }
             Self::Umu => asset.ends_with("-zipapp.tar"),
+            Self::Comet if cfg!(windows) => asset == "comet-x86_64-pc-windows-msvc.exe",
             Self::Comet => {
                 asset == "comet-x86_64-unknown-linux-gnu" || asset == "dummy-service.zip"
             }
@@ -76,10 +79,12 @@ impl Tool {
         match self {
             Self::Proton => "proton",
             Self::Umu => "umu-run",
-            Self::Comet => "comet",
+            Self::Comet => COMET,
         }
     }
 }
+
+const COMET: &str = if cfg!(windows) { "comet.exe" } else { "comet" };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Installed {
@@ -207,6 +212,8 @@ impl Runtimes {
             progress.done.fetch_add(chunk.len() as u64, Relaxed);
         }
         file.flush().await.at(to)?;
+        // Windows cannot rename open files.
+        drop(file);
         if hex(hash.finalize()) != want {
             return Err(Error::Checksum(asset.name.clone()));
         }
@@ -225,10 +232,9 @@ fn unpack(name: &str, file: &Path, dir: &Path) -> Result<()> {
         zip.extract(dir).map_err(|e| Error::other(e.to_string()))?;
         flatten(dir, "GalaxyCommunication.exe")?;
     } else {
-        let target = dir.join("comet");
+        let target = dir.join(COMET);
         std::fs::rename(file, &target).at(&target)?;
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).at(&target)?;
-        return Ok(());
+        return gog_core::system::set_executable(&target, true).at(&target);
     }
     std::fs::remove_file(file).at(file)
 }

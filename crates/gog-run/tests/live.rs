@@ -71,7 +71,7 @@ async fn windows_program() {
     let api = Api::new(&paths, Endpoints::default()).unwrap();
     let tools = Runtimes::new(paths.runtimes(), api.http.clone());
     for tool in Tool::ALL {
-        println!("{}: {}", tool.label(), tools.install(tool, Arc::default()).await.unwrap());
+        println!("{}: {}", tool.label(), tools.install(*tool, Arc::default()).await.unwrap());
     }
 
     let list = v2::redist_list(&api).await.unwrap();
@@ -131,7 +131,7 @@ async fn windows_program() {
         manifest: &manifest,
         redist: &list,
         paths: &paths,
-        proton: &proton,
+        proton: Some(&proton),
         dummy_service: service.as_deref(),
     };
     let task = task::play_tasks(&game).unwrap().remove(0);

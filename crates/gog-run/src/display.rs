@@ -1,6 +1,7 @@
 //! Connected monitors, read from sysfs. Needed on a TTY, where no compositor
-//! can be asked.
+//! can be asked. gogtty does not look for them on Windows.
 
+#[cfg(unix)]
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +36,12 @@ impl Output {
     }
 }
 
+#[cfg(windows)]
+pub fn outputs() -> Vec<Output> {
+    Vec::new()
+}
+
+#[cfg(unix)]
 pub fn outputs() -> Vec<Output> {
     let mut found = read(Path::new("/sys/class/drm"));
     let cards: std::collections::BTreeSet<String> = found.iter().map(|o| o.card.clone()).collect();
@@ -47,18 +54,23 @@ pub fn outputs() -> Vec<Output> {
     found
 }
 
+#[cfg(unix)]
 struct Card(std::fs::File);
 
+#[cfg(unix)]
 impl std::os::fd::AsFd for Card {
     fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.0.as_fd()
     }
 }
 
+#[cfg(unix)]
 impl drm::Device for Card {}
+#[cfg(unix)]
 impl drm::control::Device for Card {}
 
 /// Fill in refresh rates. Only reads what the kernel already knows.
+#[cfg(unix)]
 fn rates(card: &str, outputs: &mut [Output]) -> std::io::Result<()> {
     use drm::control::{Device, ModeFlags};
     let path = Path::new("/dev/dri").join(card);
@@ -86,6 +98,7 @@ fn rates(card: &str, outputs: &mut [Output]) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn read(root: &Path) -> Vec<Output> {
     let text = |p: &Path| std::fs::read_to_string(p).unwrap_or_default().trim().to_owned();
     let mut found: Vec<Output> = std::fs::read_dir(root)
@@ -136,7 +149,7 @@ pub fn choose(outputs: &[Output], preferred: &str) -> Option<Output> {
     outputs.iter().find(|o| o.name == preferred).or(outputs.first()).cloned()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

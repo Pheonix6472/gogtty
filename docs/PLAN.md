@@ -30,6 +30,22 @@ gogtty (gog-tui)      UI, input, entry point
 - The UI redraws on events only. There is no frame loop while idle.
 - GTK/WebKit is linked into `gogtty-browser` only, never into the TUI.
 
+### On Windows
+
+The same three crates, without gamescope, Proton and umu-launcher. comet does
+the achievements here, too.
+
+| | Linux | Windows |
+|---|---|---|
+| End of a game | the supervisor sees it | a job object knows all processes of the game |
+| Setup of a game | Proton prefix | registry and installers of the game, with Windows' question for permission |
+| Pages of GOG | `gogtty-browser` with WebKitGTK | `gogtty.exe browser` with WebView2, the same rules |
+| Folders of save games | inside of the prefix | the real ones, wherever the user has moved them |
+
+What differs is in `system/unix.rs` and `system/windows.rs` of `gog-core`, and in
+`process.rs` and `webview.rs` of `gog-run`. Everything is one file: the C runtime
+is linked into it, and WebView2 is part of Windows.
+
 ### On a TTY
 
 ```
@@ -97,6 +113,7 @@ Sending a message is never repeated automatically, so it cannot arrive twice.
 6. Cloud saves, achievements
 7. Store, search, wishlist, purchase
 8. Polish, errors, README, install script
+9. Windows
 
 ## 4. How it is tested
 
@@ -104,7 +121,8 @@ Sending a message is never repeated automatically, so it cannot arrive twice.
 - Integration tests against a local mock of GOG's endpoints.
 - Live tests against GOG endpoints that need no account: catalogue, product
   data, manifests, and the redistributables CDN with real chunk downloads.
-- The TUI is driven in a pseudo-terminal and its screen is read back.
+- The TUI is driven in a pseudo-terminal and its screen is read back, on Windows
+  through ConPTY.
 - Anything that needs an account or a real TTY is tried by hand. Automated tests
   never place orders.
 

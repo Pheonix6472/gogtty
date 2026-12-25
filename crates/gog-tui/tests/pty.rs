@@ -72,8 +72,16 @@ impl Tui {
             }
         });
         let mut tui = Self { screen, writer, child, master: pair.master };
-        // Answer the question for terminal abilities like a plain terminal.
-        if !env.contains(&("TERM", "linux")) {
+        if cfg!(windows) {
+            // The pseudo-terminal starts with a question for the cursor and
+            // answers all others by itself.
+            tui.until("a question", |_| {
+                let screen = tui.screen.lock().unwrap();
+                screen.raw.windows(4).any(|w| w == b"\x1b[6n")
+            });
+            tui.keys("\x1b[1;1R");
+        } else if !env.contains(&("TERM", "linux")) {
+            // Answer the question for terminal abilities like a plain terminal.
             std::thread::sleep(Duration::from_millis(200));
             tui.keys("\x1b[?62;c");
         }
@@ -81,13 +89,22 @@ impl Tui {
     }
 
     fn text(&self) -> String {
-        self.screen.lock().unwrap().parser.screen().contents()
+        let screen = self.screen.lock().unwrap();
+        let screen = screen.parser.screen();
+        // Row by row, because Windows writes full rows without line breaks.
+        let rows = screen.rows(0, screen.size().1.get());
+        rows.collect::<Vec<_>>().join("\n")
     }
 
     fn keys(&mut self, keys: &str) {
         self.writer.write_all(keys.as_bytes()).unwrap();
         self.writer.flush().unwrap();
         std::thread::sleep(Duration::from_millis(40));
+    }
+
+    /// Windows passes pasted text on as ordinary keys.
+    fn paste(&mut self, text: &str) {
+        self.keys(&if cfg!(windows) { text.into() } else { format!("\x1b[200~{text}\x1b[201~") });
     }
 
     fn press(&mut self, keys: &[&str]) {
@@ -141,6 +158,10 @@ impl Tui {
         while Instant::now() < end {
             if let Some(status) = self.child.try_wait().unwrap() {
                 assert!(status.success(), "{status:?}");
+                // On Windows, the pseudo-terminal writes its own version of it.
+                if cfg!(windows) {
+                    return;
+                }
                 std::thread::sleep(Duration::from_millis(50));
                 let screen = self.screen.lock().unwrap();
                 let raw = String::from_utf8_lossy(&screen.raw);
@@ -186,16 +207,20 @@ fn keyboard_reaches_everything() {
     t.press(&[DOWN]);
     t.sees("Install folder");
     // Change a setting: the menu starts at the current value.
+    let (help, setting, close) = if cfg!(windows) {
+        ("Looks for new builds", "Check for updates at start", "Alt+F4")
+    } else {
+        ("Suggest the native build", "Prefer Linux versions", "Super+Q")
+    };
     t.press(&[RIGHT, DOWN, DOWN, DOWN]);
-    t.sees("Suggest the native build");
+    t.sees(help);
     t.press(&[ENTER]);
-    t.until("setting off", |s| {
-        s.lines().any(|l| l.contains("Prefer Linux versions") && l.contains("Off"))
-    });
+    t.until("setting off", |s| s.lines().any(|l| l.contains(setting) && l.contains("Off")));
+    assert_eq!(t.text().contains("gamescope"), !cfg!(windows));
     t.press(&["?"]);
-    t.sees("Super+Q");
+    t.sees(close);
     t.press(&[ESC]);
-    t.loses("Super+Q");
+    t.loses(close);
     t.press(&["q"]);
     t.sees("Quit gogtty?");
     t.press(&[ENTER]);
@@ -281,6 +306,7 @@ fn login_code() {
     t.loses("Scan the code");
 }
 
+#[cfg(unix)]
 #[test]
 fn linux_console() {
     let mut t = Tui::start(&["--demo"], (100, 37), &[("TERM", "linux")]);
@@ -338,6 +364,7 @@ fn links_sorting_and_times() {
     t.sees("Sort: Installed first");
 }
 
+#[cfg(unix)]
 #[test]
 fn pictures_in_the_framebuffer() {
     let file = tempfile::NamedTempFile::new().unwrap();
@@ -392,8 +419,13 @@ fn window_sizes_and_signals() {
         }
         t.press(&["6", DOWN, UP, "1", ENTER]);
     }
+    #[cfg(windows)]
+    t.keys("\x03");
     // SAFETY: the process is our own child and still running.
-    unsafe { libc::kill(t.child.process_id().unwrap() as i32, libc::SIGTERM) };
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(t.child.process_id().unwrap() as i32, libc::SIGTERM)
+    };
     t.exits();
 }
 
@@ -405,6 +437,8 @@ fn fresh_user(home: &Path, base: &str) -> Vec<(String, String)> {
     }
     [
         ("HOME", p("home")),
+        ("USERPROFILE", p("home")),
+        ("LOCALAPPDATA", p("data")),
         ("XDG_DATA_HOME", p("data")),
         ("XDG_CACHE_HOME", p("cache")),
         ("XDG_RUNTIME_DIR", p("run")),
@@ -418,6 +452,7 @@ fn fresh_user(home: &Path, base: &str) -> Vec<(String, String)> {
     .to_vec()
 }
 
+#[cfg(unix)]
 #[test]
 fn whole_life_of_a_game() {
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -436,7 +471,7 @@ fn whole_life_of_a_game() {
     // By hand, without the page for phones.
     t.keys("\x1bOQ");
     t.sees("empty page");
-    t.keys("\x1b[200~https://embed.gog.com/on_login_success?origin=client&code=good-code\x1b[201~");
+    t.paste("https://embed.gog.com/on_login_success?origin=client&code=good-code");
     t.press(&[ENTER]);
     t.sees("signed in as");
     t.press(&[ENTER, ENTER]);
@@ -549,6 +584,100 @@ fn whole_life_of_a_game() {
     t.exits();
 }
 
+/// The same on Windows, where games run without help.
+#[cfg(windows)]
+#[test]
+fn whole_life_of_a_windows_game() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = mock::Mock::new();
+    let base = rt.block_on(server.clone().serve(0));
+    let dir = tempfile::tempdir().unwrap();
+    let env = fresh_user(dir.path(), &base);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut t = Tui::start(&[], (120, 40), &env);
+    t.sees("Welcome");
+    t.press(&[ENTER, DOWN, ENTER]);
+    t.sees("Scan the code with a phone");
+    phone_signs_in(&t.text());
+    t.sees("signed in as");
+    t.press(&[ENTER, ENTER]);
+    t.sees("missing");
+    t.sees("Continue without achievements");
+    t.press(&[DOWN, ENTER, ENTER]);
+    t.sees("Mock Quest");
+    let mut second = Tui::start(&[], (120, 40), &env);
+    second.sees("already running");
+    // The window would close with gogtty, so it stays for reading.
+    second.sees("Press Enter to close");
+    second.press(&[ENTER]);
+    assert!(!second.child.wait().unwrap().success());
+
+    t.click("Mock Quest");
+    t.sees("↓ Install");
+    t.press(&[ENTER]);
+    t.sees("needs");
+    t.press(&[ENTER]);
+    t.sees("Mock Quest is ready");
+    t.sees("▶ Play");
+    let games = dir.path().join("home/Games/gogtty");
+    let mut folders = std::fs::read_dir(&games).unwrap().flatten().map(|e| e.path());
+    let quest = folders.find(|p| p.join("goggame-1001.info").exists()).expect("installed files");
+
+    // The file from the server is no program.
+    t.press(&[ENTER]);
+    t.sees("could not start");
+    // This one ends at once, because it does not know the arguments.
+    let system = std::env::var("SystemRoot").unwrap();
+    let ping = Path::new(&system).join(r"System32\PING.EXE");
+    std::fs::copy(ping, quest.join(r"bin\quest.exe")).unwrap();
+    t.click("Options");
+    t.click("Environment");
+    t.press(&["A", "=", "B", ENTER]);
+    t.click("Play");
+    t.sees("Mock Quest ended after 0s with code 1");
+    t.sees("last today");
+    t.click("Manage");
+    t.click("Show log");
+    t.sees("[gogtty] ended with code 1");
+    t.press(&[ESC]);
+
+    t.press(&["m"]);
+    t.click("Verify");
+    t.press(&["4"]);
+    t.sees("Repaired 1 file");
+    server.0.lock().unwrap().build = 1;
+    t.click("Check for updates");
+    t.sees("1 game has an update");
+    t.press(&["1"]);
+    t.click("Mock Quest");
+    t.sees("↑ Update");
+    t.click("↑ Update");
+    t.loses("↑ Update");
+    t.press(&["4"]);
+    t.sees("Updated");
+
+    std::fs::write(quest.join("save.dat"), "mine").unwrap();
+    t.press(&["1"]);
+    t.click("Mock Quest");
+    t.press(&["m"]);
+    t.click("Uninstall…");
+    t.click("Remove the game");
+    t.sees("Uninstalled");
+    assert!(!quest.join("goggame-1001.info").exists());
+    assert_eq!(std::fs::read_to_string(quest.join("save.dat")).unwrap(), "mine");
+
+    let token = dir.path().join("data/gogtty/auth.json");
+    assert!(token.exists());
+    t.press(&["6", ENTER]);
+    t.sees("Sign out of GOG?");
+    t.press(&[ENTER]);
+    t.sees("Signed out");
+    assert!(!token.exists());
+    t.press(&[LEFT]);
+    t.keys("\x03");
+    t.exits();
+}
+
 #[test]
 fn friends_and_their_profiles() {
     let mut t = Tui::start(&["--demo"], (120, 44), &[]);
@@ -640,7 +769,7 @@ fn friend_requests() {
     t.press(&["a", " ", "b", ENTER]);
     t.sees("not a GOG user name");
     t.keys("\x15");
-    t.keys("\x1b[200~https://www.gog.com/u/MOONWHALE\x1b[201~");
+    t.paste("https://www.gog.com/u/MOONWHALE");
     t.press(&[ENTER]);
     t.sees("On GOG since");
     t.sees("moonwhale");
@@ -686,7 +815,7 @@ fn chat_in_the_demo() {
     for key in ["q", "1", "?", "r", "/", " ", "ä"] {
         t.keys(key);
     }
-    t.keys("\x1b[200~two\nlines\x1b[201~");
+    t.paste(if cfg!(windows) { "two lines" } else { "two\nlines" });
     t.sees("> q1?r/ ätwo lines");
     assert!(!t.text().contains("Quit gogtty?"));
     t.press(&[ENTER]);
@@ -752,7 +881,7 @@ fn chat_with_the_server() {
     t.sees("Welcome");
     t.press(&[ENTER, DOWN, ENTER]);
     t.sees("Scan the code with a phone");
-    t.keys("\x1b[200~https://embed.gog.com/on_login_success?origin=client&code=good-code\x1b[201~");
+    t.paste("https://embed.gog.com/on_login_success?origin=client&code=good-code");
     t.press(&[ENTER]);
     t.sees("signed in as");
     t.press(&[ENTER, ENTER]);
@@ -821,6 +950,7 @@ fn chat_with_the_server() {
 
 /// Friends show more after signing in on the website. A script stands in for
 /// the browser window.
+#[cfg(unix)]
 #[test]
 fn profiles_with_the_website() {
     use std::os::unix::fs::PermissionsExt;
@@ -844,7 +974,7 @@ fn profiles_with_the_website() {
     t.sees("Welcome");
     t.press(&[ENTER, DOWN, ENTER]);
     t.sees("Scan the code with a phone");
-    t.keys("\x1b[200~https://embed.gog.com/on_login_success?origin=client&code=good-code\x1b[201~");
+    t.paste("https://embed.gog.com/on_login_success?origin=client&code=good-code");
     t.press(&[ENTER]);
     t.sees("signed in as");
     t.press(&[ENTER, ENTER]);
@@ -896,7 +1026,7 @@ fn chat_without_live_news() {
     t.sees("Welcome");
     t.press(&[ENTER, DOWN, ENTER]);
     t.sees("Scan the code with a phone");
-    t.keys("\x1b[200~https://embed.gog.com/on_login_success?origin=client&code=good-code\x1b[201~");
+    t.paste("https://embed.gog.com/on_login_success?origin=client&code=good-code");
     t.press(&[ENTER]);
     t.sees("signed in as");
     t.press(&[ENTER, ENTER]);
@@ -915,6 +1045,7 @@ fn chat_without_live_news() {
 
 /// The console path with a stand-in for gamescope: the UI lets go of the
 /// terminal, the game runs, the UI comes back.
+#[cfg(unix)]
 #[test]
 fn console_round_trip() {
     use std::os::unix::fs::PermissionsExt;

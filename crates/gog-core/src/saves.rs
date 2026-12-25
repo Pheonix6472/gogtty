@@ -59,22 +59,35 @@ pub async fn locations(api: &Api, client_id: &str) -> Result<Option<Vec<Location
     Ok(Some(list))
 }
 
-/// Resolve a location inside a Proton prefix.
+/// The user's folder behind a variable, inside a Proton prefix.
+#[cfg(unix)]
+fn user_folder(variable: &str, prefix: &Path) -> Option<PathBuf> {
+    let folder = match variable {
+        "SAVED_GAMES" => "Saved Games",
+        "DOCUMENTS" => "Documents",
+        "APPLICATION_DATA_LOCAL" => "AppData/Local",
+        "APPLICATION_DATA_LOCAL_LOW" => "AppData/LocalLow",
+        "APPLICATION_DATA_ROAMING" => "AppData/Roaming",
+        _ => return None,
+    };
+    Some(prefix.join("drive_c/users/steamuser").join(folder))
+}
+
+/// The user's folder behind a variable. There is no prefix on Windows.
+#[cfg(windows)]
+fn user_folder(variable: &str, _prefix: &Path) -> Option<PathBuf> {
+    crate::system::save_folder(variable)
+}
+
+/// Resolve a location as the game sees it.
 pub fn resolve(location: &str, install: &Path, prefix: &Path) -> Result<PathBuf> {
-    let user = prefix.join("drive_c/users/steamuser");
     let unified = location.replace('\\', "/");
     let (base, rest) = match unified.strip_prefix("<?").and_then(|r| r.split_once("?>")) {
         Some((var, rest)) => {
             let base = match var {
                 "INSTALL" => install.to_path_buf(),
-                "SAVED_GAMES" => user.join("Saved Games"),
-                "DOCUMENTS" => user.join("Documents"),
-                "APPLICATION_DATA_LOCAL" => user.join("AppData/Local"),
-                "APPLICATION_DATA_LOCAL_LOW" => user.join("AppData/LocalLow"),
-                "APPLICATION_DATA_ROAMING" => user.join("AppData/Roaming"),
-                other => {
-                    return Err(Error::other(format!("Unknown save location {other}")));
-                }
+                other => user_folder(other, prefix)
+                    .ok_or_else(|| Error::other(format!("Unknown save location {other}")))?,
             };
             (base, rest)
         }
@@ -168,10 +181,26 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
         } else if kind.is_file()
             && let Some(rel) = entry.path().strip_prefix(root).ok().and_then(Path::to_str)
         {
-            out.push(rel.to_owned());
+            // The cloud separates folders with slashes on every system.
+            out.push(rel.replace(std::path::MAIN_SEPARATOR, "/"));
         }
     }
     Ok(())
+}
+
+/// Windows does not tell `Save` and `save` apart, so a file goes by the name the
+/// other side knows. Otherwise it would count as two files that overwrite each
+/// other.
+fn use_known_spelling<'a>(names: &mut [String], known: impl Iterator<Item = &'a String>) {
+    let mut spelling = HashMap::new();
+    for name in known {
+        spelling.entry(name.to_lowercase()).or_insert(name);
+    }
+    for name in names {
+        if let Some(known) = spelling.get(&name.to_lowercase()) {
+            name.clone_from(known);
+        }
+    }
 }
 
 pub struct Sync<'a> {
@@ -202,6 +231,9 @@ impl Sync<'_> {
 
         let mut names = Vec::new();
         walk(root, root, &mut names)?;
+        if cfg!(windows) {
+            use_known_spelling(&mut names, cloud.keys().chain(synced.keys()));
+        }
         let mut local = HashMap::new();
         for name in names {
             let path = root.join(&name);
@@ -460,13 +492,21 @@ mod tests {
     }
 
     #[test]
+    fn spelling_follows_the_cloud() {
+        let mut names = ["saves/A.sav".to_owned(), "new.sav".to_owned()];
+        use_known_spelling(&mut names, ["Saves/a.sav".to_owned(), "x".to_owned()].iter());
+        assert_eq!(names, ["Saves/a.sav", "new.sav"]);
+    }
+
+    #[test]
     fn locations_resolve_into_the_prefix() {
         let (i, p) = (Path::new("/g"), Path::new("/p"));
         assert_eq!(resolve("<?INSTALL?>/saves", i, p).unwrap(), Path::new("/g/saves"));
-        assert_eq!(
-            resolve("<?DOCUMENTS?>\\My Games\\X", i, p).unwrap(),
-            Path::new("/p/drive_c/users/steamuser/Documents/My Games/X")
-        );
+        let documents = resolve("<?DOCUMENTS?>\\My Games\\X", i, p).unwrap();
+        #[cfg(unix)]
+        assert_eq!(documents, Path::new("/p/drive_c/users/steamuser/Documents/My Games/X"));
+        #[cfg(windows)]
+        assert!(documents.is_absolute() && documents.ends_with("My Games/X"));
         assert!(resolve("<?INSTALL?>/../../etc", i, p).is_err());
         assert!(resolve("<?NOPE?>/x", i, p).is_err());
         assert!(resolve("/etc", i, p).is_err());

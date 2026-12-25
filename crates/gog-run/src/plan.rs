@@ -1,4 +1,4 @@
-//! What the supervisor has to run. Passed to it as a private JSON file.
+//! What has to run for a game. The supervisor gets it as a private JSON file.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 pub struct Step {
     pub label: String,
     pub argv: Vec<String>,
+    /// End of the command line, passed on as it is. Only for Windows, where
+    /// every program takes its command line apart by itself.
+    pub line: String,
     pub env: BTreeMap<String, String>,
     pub cwd: Option<PathBuf>,
     /// Create this file once the step has succeeded.
@@ -16,6 +19,10 @@ pub struct Step {
     /// Wait for all processes the step leaves behind, for games that start
     /// through a launcher and exit early.
     pub wait_for_children: bool,
+    /// Folder of the game. Windows waits until no program in it runs anymore.
+    pub home: Option<PathBuf>,
+    /// Changes the system, so Windows has to ask the user first.
+    pub admin: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

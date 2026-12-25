@@ -161,8 +161,11 @@ pub enum Filter {
 }
 
 impl Filter {
-    const ALL: [Self; 6] =
-        [Self::All, Self::Installed, Self::Updates, Self::NotInstalled, Self::Linux, Self::Hidden];
+    const ALL: &[Self] = if cfg!(windows) {
+        &[Self::All, Self::Installed, Self::Updates, Self::NotInstalled, Self::Hidden]
+    } else {
+        &[Self::All, Self::Installed, Self::Updates, Self::NotInstalled, Self::Linux, Self::Hidden]
+    };
 
     pub fn label(self) -> &'static str {
         match self {
@@ -768,14 +771,18 @@ impl App {
                 b(&format!("Sort: {} ▾", self.sort.label()), Action::PickSort),
                 b(if self.settings.list_view { "Grid" } else { "List" }, Action::ToggleView),
             ],
-            Page::Store => vec![
-                b("", Action::Search),
-                b(&format!("{} ▾", self.store_sort()), Action::PickStoreSort),
-                b(
-                    if self.store.query.linux_only { "Linux only" } else { "All systems" },
-                    Action::StoreLinux,
-                ),
-            ],
+            Page::Store => {
+                let mut bar = vec![
+                    b("", Action::Search),
+                    b(&format!("{} ▾", self.store_sort()), Action::PickStoreSort),
+                ];
+                if !cfg!(windows) {
+                    let linux = self.store.query.linux_only;
+                    let label = if linux { "Linux only" } else { "All systems" };
+                    bar.push(b(label, Action::StoreLinux));
+                }
+                bar
+            }
             Page::Downloads => vec![b("Check for updates", Action::CheckUpdates)],
             Page::Friends if self.social.open.is_some() => self.visit_bar(),
             Page::Friends => self.friends_bar(),
@@ -802,6 +809,9 @@ impl App {
         let mut rows = Vec::new();
         let mut section = None;
         let mut row = |head: &'static str, label: &str, value: String, help, action| {
+            if cfg!(windows) && NOT_ON_WINDOWS.contains(&label) {
+                return;
+            }
             let first = section != Some(head);
             section = Some(head);
             rows.push(Row {
@@ -866,7 +876,7 @@ impl App {
             "New games go here. You can choose another folder for every game.",
             Action::Ask {
                 title: "Install folder".into(),
-                hint: "Absolute path, ~ is your home directory".into(),
+                hint: FOLDER_HINT.into(),
                 value: s.library.display().to_string(),
                 apply: Apply::Settings(|s, v| {
                     s.library = folder(v)?;
@@ -907,7 +917,7 @@ impl App {
             cloud_saves,
             "Before and after playing. Replaced local files are backed up."
         );
-        toggle!("Games", "Achievements", galaxy, "Runs comet next to Windows games.");
+        toggle!("Games", "Achievements", galaxy, "Runs comet next to games for Windows.");
         row(
             "Games",
             "Parallel downloads",
@@ -1122,7 +1132,7 @@ impl App {
         let general = format!("Use general setting ({})", percent(self.settings.mouse_games));
         let mut speeds = vec![(general.clone(), String::new())];
         speeds.extend(percents());
-        vec![
+        let mut rows = vec![
             row(
                 "Frame rate limit",
                 o.fps.map_or(best_fps, fps),
@@ -1183,7 +1193,11 @@ impl App {
                 "Variables for the game.",
                 ask(
                     "Environment",
-                    "NAME=value, separated by spaces: PROTON_ENABLE_WAYLAND=1",
+                    if cfg!(windows) {
+                        "NAME=value, separated by spaces"
+                    } else {
+                        "NAME=value, separated by spaces: PROTON_ENABLE_WAYLAND=1"
+                    },
                     &o.environment,
                     |o, v| {
                         let words = gog_run::launch::split_words(v, "");
@@ -1200,7 +1214,7 @@ impl App {
                 "Wrapper",
                 o.wrapper.clone(),
                 "Command in front of the game.",
-                ask("Wrapper", "For example: gamemoderun", &o.wrapper, |o, v| {
+                ask("Wrapper", WRAPPER_HINT, &o.wrapper, |o, v| {
                     gog_run::launch::split_words(v, "").map_err(|_| "Unbalanced quotes")?;
                     o.wrapper = v.trim().into();
                     Ok(())
@@ -1230,13 +1244,19 @@ impl App {
             row(
                 "Cloud saves",
                 follow(o.cloud_saves),
-                "Only Windows versions have cloud saves.",
+                if cfg!(windows) {
+                    "Not every game has them."
+                } else {
+                    "Only Windows versions have cloud saves."
+                },
                 choice("Cloud saves", o.cloud_saves, |o, v| {
                     o.cloud_saves = three_way(v);
                     Ok(())
                 }),
             ),
-        ]
+        ];
+        rows.retain(|r| !cfg!(windows) || !NOT_ON_WINDOWS.contains(&r.label.as_str()));
+        rows
     }
 
     fn apply(&mut self, apply: &Apply, value: &str) -> Result<(), &'static str> {
@@ -2106,8 +2126,9 @@ impl App {
                 self.typing = true;
             }
             Action::PickFilter => {
-                let items = Filter::ALL.map(|f| (f.label().into(), Action::SetFilter(f)));
-                self.pick("Show", items.to_vec(), self.filter as usize);
+                let items = Filter::ALL.iter().map(|f| (f.label().into(), Action::SetFilter(*f)));
+                let sel = Filter::ALL.iter().position(|f| *f == self.filter).unwrap_or(0);
+                self.pick("Show", items.collect(), sel);
             }
             Action::PickSort => {
                 let items = Sort::ALL.map(|s| (s.label().into(), Action::SetSort(s)));
@@ -2316,7 +2337,7 @@ impl App {
             }
             Action::Help => self.overlays.push(Overlay::Text {
                 title: "Keys".into(),
-                body: HELP.into(),
+                body: format!("{HELP}{HELP_CLOSE}"),
                 scroll: 0,
             }),
             Action::About => self.overlays.push(Overlay::Text {
@@ -2411,7 +2432,7 @@ impl App {
     fn install_dialog(&mut self, id: String) {
         let Some(game) = self.game(&id) else { return };
         let mut platforms = Vec::new();
-        if game.linux {
+        if game.linux && !cfg!(windows) {
             platforms.push(Platform::Linux);
         }
         if game.windows {
@@ -2421,7 +2442,12 @@ impl App {
             platforms.reverse();
         }
         let Some(platform) = platforms.first().copied() else {
-            return self.toast(Level::Error, "GOG offers neither a Linux nor a Windows version");
+            let message = if cfg!(windows) {
+                "GOG offers no Windows version"
+            } else {
+                "GOG offers neither a Linux nor a Windows version"
+            };
+            return self.toast(Level::Error, message);
         };
         let title = game.title.clone();
         self.overlays.push(Overlay::Install(Box::new(InstallDialog {
@@ -2468,7 +2494,7 @@ impl App {
                     "Choose another folder",
                     Action::Ask {
                         title: "Install folder".into(),
-                        hint: "Absolute path, ~ is your home directory".into(),
+                        hint: FOLDER_HINT.into(),
                         value: self.settings.library.display().to_string(),
                         apply: Apply::Settings(|s, v| {
                             s.library = folder(v)?;
@@ -2480,9 +2506,14 @@ impl App {
             3 => {
                 let missing = self.tools.versions.iter().any(|t| t.1.is_none());
                 if missing && self.tools.busy.is_none() {
+                    let later = if cfg!(windows) {
+                        "Continue without achievements"
+                    } else {
+                        "Later, I only play Linux games for now"
+                    };
                     vec![
                         item("Download the tools", Action::MissingTools),
-                        item("Later, I only play Linux games for now", Action::Setup(4)),
+                        item(later, Action::Setup(4)),
                     ]
                 } else {
                     vec![item("Continue", Action::Setup(4))]
@@ -2493,17 +2524,50 @@ impl App {
     }
 }
 
+/// Rows that are about gamescope, other systems or the Linux console.
+const NOT_ON_WINDOWS: &[&str] = &[
+    "Prefer Linux versions",
+    "gamescope on the desktop",
+    "Monitor on a console",
+    "Refresh rate",
+    "Adaptive sync",
+    "gamescope arguments",
+    "Speed in games",
+    "Speed in gogtty",
+    "Frame rate limit",
+    "Resolution",
+    "Mouse speed",
+    "MangoHud",
+];
+
+const FOLDER_HINT: &str = if cfg!(windows) {
+    r"For example D:\Games, ~ is your user folder"
+} else {
+    "Absolute path, ~ is your home directory"
+};
+
+const WRAPPER_HINT: &str = if cfg!(windows) {
+    r#"For example: "C:\Tools\launcher.exe" --option"#
+} else {
+    "For example: gamemoderun"
+};
+
 /// Check a folder typed by the user.
 fn folder(value: &str) -> Result<std::path::PathBuf, &'static str> {
     let value = value.trim();
     let path = match value.strip_prefix('~') {
         Some(rest) => {
-            std::env::home_dir().ok_or("HOME is not set")?.join(rest.trim_start_matches('/'))
+            let rest = rest.trim_start_matches(std::path::is_separator);
+            std::env::home_dir().ok_or("The home directory is unknown")?.join(rest)
         }
         None => value.into(),
     };
     if !path.is_absolute() {
-        return Err("The path has to start with / or ~");
+        return Err(if cfg!(windows) {
+            "The path has to start with a drive or ~"
+        } else {
+            "The path has to start with / or ~"
+        });
     }
     let existing = path.ancestors().find(|p| p.exists());
     if !existing.is_some_and(std::path::Path::is_dir) {
@@ -2532,7 +2596,13 @@ Page Up/Down scroll, Esc leaves the input field.
 Mouse           click to open, right click for the game menu, wheel to scroll
 
 In a game or a GOG page
-Super+Q         close it and return to gogtty. A second press forces it.";
+";
+
+const HELP_CLOSE: &str = if cfg!(windows) {
+    "Alt+F4          close it and return to gogtty."
+} else {
+    "Super+Q         close it and return to gogtty. A second press forces it."
+};
 
 const ABOUT: &str = "\
 gogtty is an unofficial client for GOG games. It is not affiliated with or

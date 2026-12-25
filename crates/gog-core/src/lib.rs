@@ -16,6 +16,9 @@ pub mod paths;
 pub mod pusher;
 pub mod saves;
 pub mod social;
+#[cfg_attr(unix, path = "system/unix.rs")]
+#[cfg_attr(windows, path = "system/windows.rs")]
+pub mod system;
 pub mod util;
 mod website;
 

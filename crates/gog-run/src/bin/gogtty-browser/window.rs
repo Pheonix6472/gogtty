@@ -1,16 +1,10 @@
-//! Minimal kiosk browser for GOG's login and checkout pages.
-//!
-//! It shows pages and nothing else: no script is injected, no page content is
-//! read and nothing about it is logged. It looks at the address, to show the
-//! host and to notice the end of the login, and at whether www.gog.com has set
-//! the cookie of a session. With `--session` it also hands the cookies of
-//! www.gog.com over to gogtty.
+//! The window on Linux, with GTK and WebKitGTK.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
 
+use gog_run::pages::{self, Args, LOOK, PATIENCE, Pair, SESSION, Then, WEBSITE, address, host};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use webkit2gtk::{
@@ -19,63 +13,6 @@ use webkit2gtk::{
     PolicyDecisionType, Settings, SettingsExt, TLSErrorsPolicy, URIRequestExt, WebContext,
     WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
 };
-
-struct Args {
-    data: PathBuf,
-    login: Option<PathBuf>,
-    /// What to do once the user is signed in on www.gog.com.
-    then: Option<Then>,
-    url: String,
-}
-
-#[derive(Clone)]
-enum Then {
-    Open(String),
-    /// Write the cookies of www.gog.com to this file and end the program.
-    HandOver(PathBuf),
-}
-
-const WEBSITE: &str = "https://www.gog.com/";
-/// Cookie of www.gog.com that only signed-in visitors have.
-const SESSION: &str = "gog-al";
-/// How often to look for it.
-const LOOK: Duration = Duration::from_millis(400);
-/// Looks at a finished page of www.gog.com before giving up on it, 4 seconds.
-const PATIENCE: u32 = 10;
-
-fn parse_args() -> Option<Args> {
-    let (mut data, mut login, mut then, mut url) = (None, None, None, None);
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--data" => data = Some(args.next()?.into()),
-            "--login" => login = Some(args.next()?.into()),
-            "--then" => then = Some(Then::Open(args.next()?)),
-            "--session" => then = Some(Then::HandOver(args.next()?.into())),
-            _ => url = Some(arg),
-        }
-    }
-    let url: String = url?;
-    let secure = |u: &String| u.starts_with("https://");
-    let next = match &then {
-        Some(Then::Open(url)) => secure(url),
-        _ => true,
-    };
-    (secure(&url) && next).then_some(())?;
-    Some(Args { data: data?, login, then, url })
-}
-
-/// Host to display, for secure addresses only.
-fn host(uri: &str) -> Option<&str> {
-    let rest = uri.strip_prefix("https://")?;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    Some(authority.rsplit('@').next().unwrap_or(authority))
-}
-
-fn is_gog(host: &str) -> bool {
-    host == "gog.com" || host.ends_with(".gog.com")
-}
 
 #[derive(Clone)]
 struct Ui {
@@ -91,9 +28,6 @@ struct Ui {
 
 const NEVER: Option<&gio::Cancellable> = None;
 
-/// Name and value of a cookie.
-type Pair = (String, String);
-
 /// Look up the cookies www.gog.com would get.
 fn website_cookies(manager: &CookieManager, then: impl FnOnce(Vec<Pair>) + 'static) {
     manager.cookies(WEBSITE, NEVER, move |found| {
@@ -101,15 +35,6 @@ fn website_cookies(manager: &CookieManager, then: impl FnOnce(Vec<Pair>) + 'stat
         let pairs = found.iter_mut().filter_map(|c| Some((c.name()?.into(), c.value()?.into())));
         then(pairs.collect());
     });
-}
-
-/// Write the cookies as the value of a `Cookie` header, then end the program.
-fn hand_over(cookies: &[Pair], file: &Path) {
-    let pairs: Vec<_> = cookies.iter().map(|(name, value)| format!("{name}={value}")).collect();
-    if gog_core::paths::write_private(file, pairs.join("; ").as_bytes()).is_err() {
-        eprintln!("cannot hand the session over to gogtty");
-    }
-    gtk::main_quit();
 }
 
 /// Remove the session of an earlier window, it may have ended on the server.
@@ -150,7 +75,10 @@ impl Ui {
 
     fn signed_in(&self, cookies: &[Pair]) {
         match self.then.borrow_mut().take() {
-            Some(Then::HandOver(file)) => hand_over(cookies, &file),
+            Some(Then::HandOver(file)) => {
+                pages::hand_over(cookies, &file);
+                gtk::main_quit();
+            }
             Some(Then::Open(url)) => self.load(&url),
             None => {}
         }
@@ -197,15 +125,7 @@ impl Ui {
 
     fn show_address(&self) {
         let uri = self.view().and_then(|v| v.uri()).unwrap_or_default();
-        let text = match host(&uri) {
-            Some(h @ "www.gog.com") if self.by_hand.get() => {
-                format!("🔒 {h}  (please sign in on this page)")
-            }
-            Some(h) if is_gog(h) => format!("🔒 {h}"),
-            Some(h) => format!("🔒 {h}  (not a GOG page, opened from there)"),
-            None => "Loading…".into(),
-        };
-        self.address.set_text(&text);
+        self.address.set_text(&address(&uri, self.by_hand.get()));
     }
 
     /// Close a pop-up, or the program if it is the only page.
@@ -254,18 +174,12 @@ impl Ui {
             .and_then(|a| a.request())
             .and_then(|r| r.uri())
             .unwrap_or_default();
-        if let Some(file) = &self.login
-            && let Some(code) = gog_core::auth::code_from_redirect(&uri)
-        {
+        if pages::hand_over_login(&uri, self.login.as_deref()) {
             decision.ignore();
-            if gog_core::paths::write_private(file, code.as_bytes()).is_err() {
-                eprintln!("cannot hand the login over to gogtty");
-            }
             gtk::main_quit();
             return true;
         }
-        let allowed = ["https://", "about:", "blob:", "data:"].iter().any(|s| uri.starts_with(s));
-        if !allowed {
+        if !pages::allowed(&uri) {
             decision.ignore();
             return true;
         }
@@ -292,13 +206,7 @@ fn apply(s: &Settings) {
     s.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
 }
 
-fn main() {
-    let Some(args) = parse_args() else {
-        eprintln!(
-            "usage: gogtty-browser --data DIR [--login FILE] [--then URL] [--session FILE] https://…"
-        );
-        std::process::exit(2);
-    };
+pub fn run(args: Args) {
     // SAFETY: no other thread exists yet. The DMABUF renderer shows black
     // windows on several NVIDIA drivers, software compositing is fast enough.
     unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
@@ -328,8 +236,7 @@ fn main() {
     }
 
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
-    let signs_in = args.login.is_some() || matches!(args.then, Some(Then::HandOver(_)));
-    window.set_title(if signs_in { "gogtty: sign in" } else { "gogtty: GOG store" });
+    window.set_title(args.title());
     window.set_default_size(1100, 850);
 
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);

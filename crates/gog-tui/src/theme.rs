@@ -70,9 +70,12 @@ impl Theme {
 
     /// Replace characters the console font cannot show.
     pub fn simplify(&self, buffer: &mut Buffer) {
-        if !self.console {
-            return;
-        }
+        let plain: fn(char) -> char = match self.console {
+            true => plain,
+            // Windows Terminal takes missing signs from other fonts, the old console does not.
+            false if cfg!(windows) && std::env::var_os("WT_SESSION").is_none() => in_consolas,
+            false => return,
+        };
         for cell in &mut buffer.content {
             if cell.symbol().is_ascii() {
                 continue;
@@ -84,6 +87,16 @@ impl Theme {
                 cell.set_char(plain);
             }
         }
+    }
+}
+
+/// The few signs that the font of the old Windows console does not have.
+fn in_consolas(c: char) -> char {
+    match c {
+        '▟' | '▙' => '▄',
+        '✓' => '√',
+        '★' => '*',
+        c => c,
     }
 }
 

@@ -10,10 +10,11 @@ The script sets the version, commits, tags and pushes `main`. The workflow
    and openSUSE
 3. builds, checks and installs the package in a fresh Arch Linux
 4. makes signed package sources for pacman, apt, dnf and zypper
-5. creates the release on GitHub, with all packages
-6. puts the package sources on GitHub Pages, where the computers of the users
+5. builds `gogtty.exe` on Windows
+6. creates the release on GitHub, with all packages and the `.exe`
+7. puts the package sources on GitHub Pages, where the computers of the users
    look for updates
-7. pushes `PKGBUILD` and `.SRCINFO` to the AUR, as soon as there is a key for it
+8. pushes `PKGBUILD` and `.SRCINFO` to the AUR, as soon as there is a key for it
 
 If a step fails, the later ones do not run. If the cause is not in the code,
 `gh run rerun --failed` goes on from there. A mistake in the code needs a new
@@ -25,6 +26,9 @@ version.
 | `packaging/nix`, `flake.nix` | NixOS. Comes straight from `main`, without a release. `nix flake update` renews `flake.lock` |
 | `packaging/repo` | The package sources. They only have the newest version |
 | `packaging/linux` | `.deb` and `.rpm`. `./packaging/linux/build.sh dist` does all of step 2 on your computer, with docker |
+
+The `.exe` is not signed, because a certificate costs money. Windows warns about
+it at the first start.
 
 ## Once, before the first release
 

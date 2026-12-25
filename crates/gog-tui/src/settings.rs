@@ -56,6 +56,13 @@ impl Default for Settings {
     }
 }
 
+/// Such as `de_DE.UTF-8`, or `de_DE` on Windows.
+#[cfg(windows)]
+fn lang() -> String {
+    gog_core::system::locale().replace('-', "_")
+}
+
+#[cfg(unix)]
 fn lang() -> String {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
@@ -83,6 +90,7 @@ pub fn locale(settings: &Settings, user: Option<&User>) -> Locale {
         Some(u) if !u.country.is_empty() && !u.currency.is_empty() => {
             (u.country.clone(), u.currency.clone())
         }
+        _ if cfg!(windows) => region(&[lang()]),
         _ => {
             region(&["LC_MONETARY", "LC_ALL", "LANG"].map(|v| std::env::var(v).unwrap_or_default()))
         }
@@ -123,7 +131,9 @@ mod tests {
         assert_eq!(from_lang("de_DE.UTF-8"), "de-DE");
         assert_eq!(from_lang("de_AT.UTF-8"), "de-DE");
         assert_eq!(from_lang("C"), "en-US");
+        assert_eq!(from_lang("pl_PL"), "pl-PL");
         let region = |s: &str| region(&[s.to_owned()]);
+        assert_eq!(region("pl_PL"), ("PL".into(), "PLN".into()));
         assert_eq!(region("de_DE.UTF-8"), ("DE".into(), "EUR".into()));
         assert_eq!(region("C.UTF-8"), ("US".into(), "USD".into()));
     }

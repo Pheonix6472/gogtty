@@ -49,7 +49,8 @@ impl Proton {
 
 /// Path as Windows programs see it. Proton maps `Z:` to the root directory.
 pub fn windows_path(path: &Path) -> String {
-    format!("Z:{}", path.display().to_string().replace('/', "\\"))
+    let path = path.display().to_string();
+    if cfg!(windows) { path } else { format!("Z:{}", path.replace('/', "\\")) }
 }
 
 pub struct Context<'a> {
@@ -57,18 +58,33 @@ pub struct Context<'a> {
     pub manifest: &'a Manifest,
     pub redist: &'a [Redist],
     pub paths: &'a Paths,
-    pub proton: &'a Proton,
+    /// `None` on Windows.
+    pub proton: Option<&'a Proton>,
     pub dummy_service: Option<&'a Path>,
 }
 
 impl Context<'_> {
+    fn step(&self, label: &str, argv: Vec<String>) -> Step {
+        match self.proton {
+            Some(proton) => proton.step(label, argv, true),
+            None => Step { label: label.into(), argv, admin: true, ..Step::default() },
+        }
+    }
+
     /// Steps that have not been completed in this prefix yet.
     pub fn steps(&self) -> Vec<Step> {
         let done = self.paths.prefix(&self.game.game_id).join("gogtty-setup");
+        // Every prefix needs its own runtimes, all games on Windows share them.
+        let shared = if self.proton.is_some() {
+            done.clone()
+        } else {
+            self.paths.redist().join("installed")
+        };
         let _ = std::fs::create_dir_all(&done);
+        let _ = std::fs::create_dir_all(&shared);
         let mut steps = Vec::new();
-        let mut add = |key: String, mut step: Step| {
-            let marker = done.join(key);
+        let mut add = |dir: &Path, key: String, mut step: Step| {
+            let marker = dir.join(key);
             if !marker.exists() {
                 step.marker = Some(marker);
                 step.cwd.get_or_insert_with(|| self.game.path.clone());
@@ -78,24 +94,29 @@ impl Context<'_> {
         let build = &self.game.build_id;
 
         for (n, argv) in self.scripts().into_iter().enumerate() {
-            let step = self.proton.step("Game setup", argv, true);
-            add(format!("script-{build}-{n}"), step);
+            add(&done, format!("script-{build}-{n}"), self.step("Game setup", argv));
         }
         for dep in self.redist.iter().filter(|r| {
             r.is_shared() && r.id != "ISI" && self.manifest.dependencies.contains(&r.id)
         }) {
             let exe = self.paths.redist().join(&dep.executable.path);
             let mut argv = vec![exe.display().to_string()];
-            argv.extend(split_arguments(&dep.executable.arguments));
+            let mut line = String::new();
+            if self.proton.is_some() {
+                argv.extend(split_arguments(&dep.executable.arguments));
+            } else {
+                line.clone_from(&dep.executable.arguments);
+            }
             if exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("msi")) {
                 argv = vec!["msiexec".into(), "/i".into(), windows_path(&exe), "/qb".into()];
+                line.clear();
             }
-            let step = self.proton.step(&dep.readable_name, argv, true);
-            add(format!("redist-{}", dep.id), step);
+            let step = Step { line, ..self.step(&dep.readable_name, argv) };
+            add(&shared, format!("redist-{}", dep.id), step);
         }
         if let Some(service) = self.dummy_service {
             for (n, step) in self.galaxy_service(service).into_iter().enumerate() {
-                add(format!("galaxy-{n}"), step);
+                add(&done, format!("galaxy-{n}"), step);
             }
         }
         steps
@@ -180,11 +201,7 @@ impl Context<'_> {
             r"C:\Program Files\GOG Galaxy",
             "/f",
         ]);
-        vec![
-            copy,
-            self.proton.step("Galaxy service", create, true),
-            self.proton.step("Galaxy service", reg, true),
-        ]
+        vec![copy, self.step("Galaxy service", create), self.step("Galaxy service", reg)]
     }
 }
 
@@ -230,6 +247,7 @@ mod tests {
         assert_eq!(split_arguments("/install  /quiet"), ["/install", "/quiet"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn paths_for_windows() {
         assert_eq!(windows_path(Path::new("/home/a b/x")), r"Z:\home\a b\x");

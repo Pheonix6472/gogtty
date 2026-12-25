@@ -134,7 +134,7 @@ impl Installer {
     /// Never install into a directory that belongs to something else.
     fn new_root(&self, library: &Path, target: &Manifest) -> Result<PathBuf> {
         let name = safe_relative(&target.install_dir)?;
-        let name = name.to_string_lossy().replace('/', "_");
+        let name = name.to_string_lossy().replace(['/', '\\'], "_");
         for n in 1..100 {
             let dir = library.join(if n == 1 { name.clone() } else { format!("{name} ({n})") });
             let free = match std::fs::read_dir(&dir) {

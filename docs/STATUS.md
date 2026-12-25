@@ -1,6 +1,6 @@
 # Status
 
-Last update: 2026-12-23. All eight phases are implemented. The maintainer uses
+Last update: 2026-12-25. All eight phases are implemented. The maintainer uses
 gogtty with a real account, on a desktop and on a console, and reports that it
 works. That includes the chat, but not everything about friends yet. The lists
 below are about the tests made during development.
@@ -15,6 +15,7 @@ below are about the tests made during development.
 | 6 Cloud saves and achievements | done |
 | 7 Store, wishlist, purchase | done |
 | 8 Polish, README, install script | done |
+| 9 Windows | done, not yet used with a real account |
 
 ## Tested against the real thing
 
@@ -76,6 +77,21 @@ below are about the tests made during development.
   taken back
 - Super+Q on a private Xwayland: normal window, frozen window, program without a
   window. Key presses were simulated
+
+## Windows
+
+Tried on Windows Server 2025, on the computers of GitHub:
+
+- All tests that do not need Linux, with the interface in a real pseudo-terminal:
+  sign in, install, play, repair, update, uninstall, sign out (local server that
+  imitates GOG, a small program in place of the game)
+- The sign-in page of GOG and the home page of gog.com in the WebView2 window,
+  nothing entered. The window hands the code over and closes
+- The demo in the old console window
+- `gogtty.exe` needs only libraries that are part of Windows
+
+Not tried on Windows: a real account, a real game, the questions of Windows for
+permission, the firewall together with a phone, Windows 10.
 
 ## Not covered by these tests
 

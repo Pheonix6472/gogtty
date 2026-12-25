@@ -190,7 +190,7 @@ impl Live {
     }
 
     fn tool_state(&self) {
-        let versions = Tool::ALL.map(|t| (t, self.0.tools.version(t))).to_vec();
+        let versions = Tool::ALL.iter().map(|t| (*t, self.0.tools.version(*t))).collect();
         self.send(Event::Tools(ToolState { versions, busy: None }));
     }
 
@@ -738,8 +738,11 @@ impl Live {
         if i.session == Session::Remote {
             return Err(Error::other("Games need a console or a desktop, not a remote shell"));
         }
-        let tools = (i.tools.program(Tool::Umu), i.tools.program(Tool::Proton));
-        if game.platform == Platform::Windows && (tools.0.is_none() || tools.1.is_none()) {
+        let missing = |tool| i.tools.program(tool).is_none();
+        if !cfg!(windows)
+            && game.platform == Platform::Windows
+            && (missing(Tool::Umu) || missing(Tool::Proton))
+        {
             self.send(Event::ToolsMissing(id.into()));
             return Ok(());
         }
@@ -779,7 +782,8 @@ impl Live {
         self.send(Event::Activity(Some(format!("{}: starting", game.title))));
         let mut plan = Plan { log: Some(i.paths.game_log(id)), ..Plan::default() };
         let mut proton = None;
-        if game.platform == Platform::Windows {
+        let windows = game.platform == Platform::Windows;
+        if windows && !cfg!(windows) {
             let prefix = i.paths.prefix(id);
             std::fs::create_dir_all(&prefix).at(&prefix)?;
             let umu = i.tools.program(Tool::Umu).unwrap_or_default();
@@ -787,7 +791,7 @@ impl Live {
         }
         plan.main = game_step(&task, game.platform, &options, proton.as_ref())?;
         let galaxy = settings.galaxy && online;
-        if let Some(proton) = &proton {
+        if windows {
             let manifest = Manifest::load(&i.paths.manifest(id))?;
             let redist = if manifest.dependencies.is_empty() {
                 Vec::new()
@@ -800,7 +804,7 @@ impl Live {
                 manifest: &manifest,
                 redist: &redist,
                 paths: &i.paths,
-                proton,
+                proton: proton.as_ref(),
                 dummy_service: service.as_deref(),
             }
             .steps();
@@ -844,7 +848,7 @@ impl Live {
 
         let mut helper = None;
         if galaxy
-            && proton.is_some()
+            && windows
             && let Some(program) = i.tools.program(Tool::Comet)
         {
             let start = async {
@@ -1071,7 +1075,7 @@ impl Live {
         let i = &self.0;
         let _one = i.installing.lock().await;
         let progress = Arc::new(ToolProgress::default());
-        let versions = Tool::ALL.map(|t| (t, i.tools.version(t))).to_vec();
+        let versions = Tool::ALL.iter().map(|t| (*t, i.tools.version(*t))).collect::<Vec<_>>();
         let job = i.tools.install(tool, progress.clone());
         tokio::pin!(job);
         let mut tick = tokio::time::interval(Duration::from_millis(500));

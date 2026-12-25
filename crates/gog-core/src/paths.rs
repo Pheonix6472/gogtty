@@ -1,7 +1,7 @@
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::error::{IoContext, Result};
+use crate::system;
 
 /// All locations gogtty writes to.
 #[derive(Debug, Clone)]
@@ -12,7 +12,8 @@ pub struct Paths {
     pub default_games: PathBuf,
 }
 
-fn xdg(var: &str, home: &Path, fallback: &str) -> PathBuf {
+/// Folder named by a variable, or the usual place in the home directory.
+fn folder(var: &str, home: &Path, fallback: &str) -> PathBuf {
     match std::env::var_os(var).map(PathBuf::from) {
         Some(p) if p.is_absolute() => p,
         _ => home.join(fallback),
@@ -23,17 +24,23 @@ impl Paths {
     pub fn from_env() -> Result<Self> {
         let home = std::env::home_dir()
             .filter(|h| h.is_absolute())
-            .ok_or_else(|| crate::Error::other("HOME is not set"))?;
-        let cache = xdg("XDG_CACHE_HOME", &home, ".cache").join("gogtty");
+            .ok_or_else(|| crate::Error::other("There is no home directory"))?;
+        let default_games = home.join("Games").join("gogtty");
+        if cfg!(windows) {
+            let data = folder("LOCALAPPDATA", &home, r"AppData\Local").join("gogtty");
+            let cache = data.join("cache");
+            return Self { runtime: cache.join("run"), data, cache, default_games }.prepare();
+        }
+        let cache = folder("XDG_CACHE_HOME", &home, ".cache").join("gogtty");
         let runtime = match std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
             Some(p) if p.is_absolute() => p.join("gogtty"),
             _ => cache.join("run"),
         };
         Self {
-            data: xdg("XDG_DATA_HOME", &home, ".local/share").join("gogtty"),
+            data: folder("XDG_DATA_HOME", &home, ".local/share").join("gogtty"),
             cache,
             runtime,
-            default_games: home.join("Games/gogtty"),
+            default_games,
         }
         .prepare()
     }
@@ -51,9 +58,8 @@ impl Paths {
 
     fn prepare(self) -> Result<Self> {
         for dir in [&self.data, &self.cache, &self.runtime] {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).at(dir)?;
             // The directories hold tokens and browser sessions.
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).at(dir)?;
+            system::create_private_dir(dir).at(dir)?;
         }
         Ok(self)
     }
@@ -103,12 +109,11 @@ impl Paths {
 /// Write a file that only the user can read, replacing the old one atomically.
 pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let tmp = path.with_extension("tmp");
     let _ = std::fs::remove_file(&tmp);
-    let mut file =
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).at(&tmp)?;
+    let mut file = system::create_private_file(&tmp).at(&tmp)?;
     file.write_all(data).at(&tmp)?;
     file.sync_all().at(&tmp)?;
+    drop(file);
     std::fs::rename(&tmp, path).at(path)
 }

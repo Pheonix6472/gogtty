@@ -48,6 +48,53 @@ fn home_address() -> Option<Ipv4Addr> {
     if std::env::var_os("GOGTTY_TEST_SERVER").is_some() {
         return Some(Ipv4Addr::LOCALHOST);
     }
+    card_address()
+}
+
+/// Asks Windows for a connected network card with a way to the internet. The
+/// ones of virtual machines have none.
+#[cfg(windows)]
+fn card_address() -> Option<Ipv4Addr> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_INCLUDE_GATEWAYS, GetAdaptersAddresses, IF_TYPE_ETHERNET_CSMACD,
+        IF_TYPE_IEEE80211, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+    let mut size = 64 * 1024;
+    // Numbers of 8 bytes, because the list has to be aligned like that.
+    let mut buffer = vec![0u64; size as usize / 8];
+    let list = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+    // SAFETY: the size belongs to the buffer. Windows fills it with a list that
+    // only points into the buffer, and only IPv4 addresses were asked for.
+    unsafe {
+        let (family, flags) = (u32::from(AF_INET), GAA_FLAG_INCLUDE_GATEWAYS);
+        if GetAdaptersAddresses(family, flags, std::ptr::null(), list, &mut size) != 0 {
+            return None;
+        }
+        let mut next = list.cast_const();
+        while let Some(card) = next.as_ref() {
+            next = card.Next;
+            let real = matches!(card.IfType, IF_TYPE_ETHERNET_CSMACD | IF_TYPE_IEEE80211);
+            if !real || card.OperStatus != IfOperStatusUp || card.FirstGatewayAddress.is_null() {
+                continue;
+            }
+            let mut address = card.FirstUnicastAddress.cast_const();
+            while let Some(a) = address.as_ref() {
+                address = a.Next;
+                let raw = a.Address.lpSockaddr.cast::<SOCKADDR_IN>().read_unaligned();
+                let ip = Ipv4Addr::from(u32::from_be(raw.sin_addr.S_un.S_addr));
+                if ip.is_private() {
+                    return Some(ip);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn card_address() -> Option<Ipv4Addr> {
     let mut found = None;
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: the list comes from the system, is only read and freed once.
@@ -82,10 +129,9 @@ fn home_address() -> Option<Ipv4Addr> {
 
 /// Easy to type, and far too many to guess in the time the page exists.
 fn random_path() -> std::io::Result<String> {
-    use std::io::Read;
     const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
     let mut bytes = [0u8; 12];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
     Ok(bytes.iter().map(|b| char::from(LETTERS[usize::from(b % 32)])).collect())
 }
 

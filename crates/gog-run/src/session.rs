@@ -1,5 +1,6 @@
 //! Where gogtty is running.
 
+#[cfg(unix)]
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +14,13 @@ pub enum Session {
 }
 
 impl Session {
+    #[cfg(windows)]
+    pub fn detect() -> Self {
+        // Windows opened from a remote shell would be invisible.
+        if std::env::var_os("SSH_CONNECTION").is_some() { Self::Remote } else { Self::Desktop }
+    }
+
+    #[cfg(unix)]
     pub fn detect() -> Self {
         // Lets tests walk through the console path in a pseudo-terminal.
         #[cfg(debug_assertions)]
@@ -24,6 +32,7 @@ impl Session {
         Self::from_facts(set("WAYLAND_DISPLAY") || set("DISPLAY"), tty.as_deref())
     }
 
+    #[cfg(unix)]
     fn from_facts(display: bool, stdin: Option<&Path>) -> Self {
         if display {
             return Self::Desktop;
@@ -54,6 +63,17 @@ impl Session {
 }
 
 /// Find a program in `PATH`.
+#[cfg(windows)]
+pub fn which(name: &str) -> Option<std::path::PathBuf> {
+    let endings: &[&str] =
+        if name.contains('.') { &[""] } else { &[".com", ".exe", ".bat", ".cmd"] };
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .flat_map(|d| endings.iter().map(move |e| d.join(format!("{name}{e}"))))
+        .find(|p| p.is_file())
+}
+
+/// Find a program in `PATH`.
+#[cfg(unix)]
 pub fn which(name: &str) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     std::env::split_paths(&std::env::var_os("PATH")?)
@@ -65,6 +85,14 @@ pub fn which(name: &str) -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn programs_have_endings() {
+        assert!(which("cmd").is_some_and(|p| p.ends_with("cmd.exe")));
+        assert!(which("cmd.exe").is_some() && which("no-such-program").is_none());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn detection() {
         let tty = Some(Path::new("/dev/tty3"));

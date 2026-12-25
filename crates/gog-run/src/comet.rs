@@ -30,11 +30,15 @@ pub async fn start(program: &Path, token: &Token, user: &str, paths: &Paths) -> 
     std::fs::create_dir_all(&logs).at(&logs)?;
     let log = std::fs::File::create(logs.join("comet.log")).at(&logs)?;
     let argv = foreign(vec![program.display().to_string()]);
-    let child = tokio::process::Command::new(&argv[0])
+    // The first name is comet's, not a typo here. The second one is for Windows.
+    let folder = if cfg!(windows) { "APPDATA" } else { "XDG_CONFIG_PATH" };
+    let mut command = tokio::process::Command::new(&argv[0]);
+    #[cfg(windows)]
+    command.creation_flags(crate::process::NO_WINDOW);
+    let child = command
         .args(&argv[1..])
         .args(["--from-heroic", "--username", user])
-        // The variable name is comet's, not a typo here.
-        .env("XDG_CONFIG_PATH", &config)
+        .env(folder, &config)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log)
@@ -53,6 +57,12 @@ pub async fn start(program: &Path, token: &Token, user: &str, paths: &Paths) -> 
 }
 
 impl Comet {
+    #[cfg(windows)]
+    pub async fn stop(mut self) {
+        let _ = self.child.kill().await;
+    }
+
+    #[cfg(unix)]
     pub async fn stop(mut self) {
         if let Some(pid) = self.child.id() {
             // SAFETY: the pid belongs to our child, which has not been waited

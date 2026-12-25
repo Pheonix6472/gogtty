@@ -32,7 +32,9 @@ pub fn safe_relative(raw: &str) -> Result<PathBuf> {
     let mut out = PathBuf::new();
     for comp in Path::new(unified.trim_start_matches('/')).components() {
         match comp {
-            Component::Normal(c) => out.push(c),
+            Component::Normal(c) if !cfg!(windows) || c.to_str().is_some_and(windows_name) => {
+                out.push(c);
+            }
             Component::CurDir => {}
             _ => return Err(Error::UnsafePath(raw.to_owned())),
         }
@@ -41,6 +43,23 @@ pub fn safe_relative(raw: &str) -> Result<PathBuf> {
         return Err(Error::UnsafePath(raw.to_owned()));
     }
     Ok(out)
+}
+
+/// Whether Windows takes this for the name of one file. A colon leads to another
+/// drive or a hidden stream, devices have names of their own, and dots and
+/// spaces at the end are dropped.
+fn windows_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let device = match stem.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
+        s => s
+            .strip_prefix("COM")
+            .or(s.strip_prefix("LPT"))
+            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit()),
+    };
+    !device
+        && !name.ends_with(['.', ' '])
+        && !name.contains(|c: char| c.is_control() || r#"<>:"|?*"#.contains(c))
 }
 
 /// Join `rel` to `root`, reusing existing entries that differ only in case.
@@ -68,14 +87,7 @@ pub fn resolve_case(root: &Path, rel: &Path) -> PathBuf {
 
 /// Bytes available to the user on the file system that holds `path`.
 pub fn free_space(path: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let existing = path.ancestors().find(|p| p.exists())?;
-    let c = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `c` is a valid C string and `st` is written by the call.
-    unsafe {
-        let mut st: libc::statvfs = std::mem::zeroed();
-        (libc::statvfs(c.as_ptr(), &mut st) == 0).then(|| st.f_bavail as u64 * st.f_frsize as u64)
-    }
+    crate::system::free_space(path.ancestors().find(|p| p.exists())?)
 }
 
 pub fn hex(bytes: impl AsRef<[u8]>) -> String {
@@ -337,6 +349,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn names_on_windows() {
+        for good in ["a.pak", ".cfg", "Read me.txt", "console.txt", "com10", "LPT", "Größe"] {
+            assert!(windows_name(good), "{good:?}");
+        }
+        for bad in ["C:x", "a:b", "nul", "Aux.txt", "com1 .log", "lpt9", "a.", "a ", "..", "a?"] {
+            assert!(!windows_name(bad), "{bad:?}");
+        }
+        #[cfg(windows)]
+        for bad in ["C:/x", "a/C:b", "a/nul", "a/.. /b"] {
+            assert!(safe_relative(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    // Windows itself does not tell spellings apart.
+    #[cfg(unix)]
     #[test]
     fn case_is_reused() {
         let dir = tempfile::tempdir().unwrap();
