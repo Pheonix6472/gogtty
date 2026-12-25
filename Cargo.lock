@@ -1414,7 +1414,7 @@ dependencies = [
 
 [[package]]
 name = "gog-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "gog-run"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "drm",
  "evdev",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "gog-tui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",

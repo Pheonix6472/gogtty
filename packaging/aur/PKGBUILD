@@ -3,7 +3,7 @@
 # https://github.com/Pheonix6472/gogtty/tree/main/packaging/aur
 
 pkgname=gogtty
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Unofficial GOG client for the terminal, on any desktop or a bare Linux console'
 arch=('x86_64')
