@@ -21,6 +21,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 
 use crate::plan::{Plan, Step};
+use crate::playtime::Counter;
 use crate::vt;
 
 const POLL: Duration = Duration::from_millis(50);
@@ -70,7 +71,7 @@ pub fn run(plan_file: &Path) -> i32 {
     }
 
     note(log.as_ref(), &format!("start: {}", plan.main.label));
-    let code = match run_step(&plan.main, log.as_ref(), &mut keys, plan.status.as_deref()) {
+    let code = match run_step(&plan.main, log.as_ref(), &mut keys, Some(&plan)) {
         Ended::Exited(code) => code,
         Ended::Closed => 0,
         Ended::NotStarted(e) => {
@@ -105,7 +106,8 @@ enum Ended {
     NotStarted(String),
 }
 
-fn run_step(step: &Step, log: Option<&File>, keys: &mut Keys, status: Option<&Path>) -> Ended {
+/// `game` is the plan if the step is its main one.
+fn run_step(step: &Step, log: Option<&File>, keys: &mut Keys, game: Option<&Plan>) -> Ended {
     let Some((program, args)) = step.argv.split_first() else {
         return Ended::NotStarted("empty command".into());
     };
@@ -121,9 +123,12 @@ fn run_step(step: &Step, log: Option<&File>, keys: &mut Keys, status: Option<&Pa
         Ok(c) => c,
         Err(e) => return Ended::NotStarted(e.to_string()),
     };
-    if let Some(path) = status {
+    if let Some(path) = game.and_then(|g| g.status.as_ref()) {
         let _ = std::fs::write(path, "running");
     }
+    let uncounted = |e| note(log, &format!("cannot count the time: {e}"));
+    let record = game.and_then(|g| g.record.as_ref());
+    let mut counter = record.and_then(|r| Counter::start(r).map_err(uncounted).ok());
 
     let mut code = None;
     let mut exited: Option<Instant> = None;
@@ -142,8 +147,14 @@ fn run_step(step: &Step, log: Option<&File>, keys: &mut Keys, status: Option<&Pa
             let gone = children().is_empty();
             if gone || (!step.wait_for_children && since > GRACE) {
                 kill_tree();
+                if let Some(Err(e)) = counter.map(Counter::finish) {
+                    uncounted(e);
+                }
                 return if closing.is_some() { Ended::Closed } else { Ended::Exited(c) };
             }
+        }
+        if let Some(Err(e)) = counter.as_mut().map(Counter::tick) {
+            uncounted(e);
         }
         if keys.pressed() {
             let first = closing.is_none();

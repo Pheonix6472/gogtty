@@ -917,7 +917,18 @@ impl App {
             cloud_saves,
             "Before and after playing. Replaced local files are backed up."
         );
-        toggle!("Games", "Achievements", galaxy, "Runs comet next to games for Windows.");
+        toggle!(
+            "Games",
+            "Achievements and playtime",
+            galaxy,
+            "Shared with GOG. Runs comet next to games for Windows."
+        );
+        toggle!(
+            "Games",
+            "Show what I play",
+            status,
+            "Your friends on GOG see you online with the game while it runs."
+        );
         row(
             "Games",
             "Parallel downloads",

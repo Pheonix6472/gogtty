@@ -16,7 +16,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use gog_core::util::md5_hex;
 use serde_json::{Value, json};
 
@@ -35,6 +35,8 @@ pub struct Inner {
     /// Number of CDN answers that will be cut short or refused.
     pub sabotage: usize,
     pub linux_installer: Vec<u8>,
+    /// Reported playtime: game and body of the request.
+    pub sessions: Vec<(String, Value)>,
     pub social: social::Social,
 }
 
@@ -281,6 +283,7 @@ impl Mock {
             .route("/api/downlink/{id}", get(downlink))
             .route("/catalog/v1/catalog", get(catalog))
             .route("/gameplay/clients/{c}/users/{u}/achievements", get(achievements))
+            .route("/gameplay/games/{game}/users/{user}/sessions", post(play_session))
             .route("/remote-config/components/galaxy_client/clients/{c}", get(remote_config))
             .route("/content/products/{id}/os/windows/builds", get(builds))
             .route("/content/products/{id}/secure_link", get(secure_link))
@@ -483,6 +486,20 @@ async fn achievements(h: HeaderMap) -> Answer {
          "date_unlocked": "2026-05-01T10:00:00+0000", "rarity": 80.5},
         {"name": "Finish", "description": "The end", "visible": false,
          "date_unlocked": null, "rarity": 1.5}]}))
+}
+
+async fn play_session(
+    State(m): State<Mock>,
+    h: HeaderMap,
+    Path((game, user)): Path<(String, String)>,
+    axum::Json(body): axum::Json<Value>,
+) -> Answer {
+    m.check(&h)?;
+    if user != "42" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    m.lock().sessions.push((game, body));
+    Ok(StatusCode::CREATED.into_response())
 }
 
 async fn remote_config() -> Answer {

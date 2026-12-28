@@ -28,6 +28,9 @@ below are about the tests made during development.
 - GE-Proton, umu-launcher and comet downloaded with checksum, DOSBox started
   through setup steps, umu, Proton, supervisor and headless gamescope
 - comet starts, listens and stops. It had no valid login in this test
+- Achievements of a Windows game with a real account, unlocked and uploaded
+  through comet
+- Playtime reported with a real account, GOG accepted it
 - GOG's login and checkout pages render in `gogtty-browser` (nothing entered)
 - Kitty graphics in kitty
 - Idle: no CPU time in 20 seconds, 13 MB of memory, no child processes. Also no
@@ -72,6 +75,10 @@ below are about the tests made during development.
 - Whole life of a game in a pseudo-terminal: login by pasted address, install,
   play, repair, update, offline start, uninstall, sign out (local server that
   imitates GOG)
+- Playtime: counted while a game runs, without a network and after gogtty was
+  closed, and reported at the next start with a connection (same server). The
+  request is the one Heroic uses
+- The online status with the running game, and its end (same server)
 - Cloud saves between two machines including a conflict (same server)
 - Console path with a script in place of gamescope: terminal is released and
   taken back
@@ -97,7 +104,7 @@ permission, the firewall together with a phone, Windows 10.
 
 - Cancelling a friend request on the real GOG. No route for it is documented.
   gogtty checks the list afterwards and says so if the request is still there
-- Achievements and cloud saves with a real account
+- Cloud saves with a real account. The online status on the real GOG
 - Checkout without signing in again. It needs a signed-in browser
 - Frame limit and mouse speed in a real game
 

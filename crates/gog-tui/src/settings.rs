@@ -15,8 +15,10 @@ pub struct Settings {
     pub connections: usize,
     pub check_updates: bool,
     pub cloud_saves: bool,
-    /// Start comet for achievements and playtime.
+    /// Start comet for achievements, and tell GOG about playtime.
     pub galaxy: bool,
+    /// Show friends which game is running.
+    pub status: bool,
     pub desktop_gamescope: bool,
     /// Connector for games on a console. Empty means the largest monitor.
     pub output: String,
@@ -42,6 +44,7 @@ impl Default for Settings {
             check_updates: true,
             cloud_saves: true,
             galaxy: true,
+            status: true,
             desktop_gamescope: false,
             output: String::new(),
             refresh: 0,

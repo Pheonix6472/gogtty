@@ -584,6 +584,115 @@ fn whole_life_of_a_game() {
     t.exits();
 }
 
+/// Sign in and install the Linux game. Ends on its page.
+#[cfg(unix)]
+fn with_racer(env: &[(&str, &str)]) -> Tui {
+    let mut t = Tui::start(&[], (120, 40), env);
+    t.sees("Welcome");
+    t.press(&[ENTER, DOWN, ENTER]);
+    t.sees("Scan the code with a phone");
+    phone_signs_in(&t.text());
+    t.sees("signed in as");
+    t.press(&[ENTER, ENTER, DOWN, ENTER, ENTER]);
+    t.sees("Mock Racer");
+    t.click("Mock Racer");
+    t.sees("Install");
+    t.press(&[ENTER]);
+    t.sees("needs");
+    t.press(&[ENTER]);
+    t.sees("Mock Racer is ready");
+    t
+}
+
+/// Friends see the game while it runs, unless the user does not want that.
+#[cfg(unix)]
+#[test]
+fn friends_see_the_running_game() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = mock::Mock::new();
+    let base = rt.block_on(server.clone().serve(0));
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = fresh_user(dir.path(), &base);
+    env.push(("MOCK_GAME".into(), "sleep 7".into()));
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut t = with_racer(&env);
+    let status = || server.0.lock().unwrap().social.status.clone();
+    let game = Some("1002".to_owned());
+    assert!(status().is_empty());
+    t.press(&[ENTER]);
+    t.until("the online status", |_| status() == [game.clone()]);
+    t.sees("Mock Racer: running");
+    t.until("its end", |_| status() == [game.clone(), None]);
+    t.loses("Mock Racer: running");
+
+    t.press(&["6"]);
+    t.click("Show what I play");
+    t.until("the setting", |s| s.lines().any(|l| l.contains("Show what I") && l.contains("Off")));
+    t.press(&["1"]);
+    t.sees("Mock Racer");
+    t.click("Mock Racer");
+    t.sees("▶ Play");
+    t.press(&[ENTER]);
+    t.sees("Mock Racer: running");
+    t.loses("Mock Racer: running");
+    assert_eq!(status().len(), 2);
+    t.keys("\x03");
+    t.exits();
+}
+
+/// Time counts without a network, and after gogtty was closed. GOG hears about
+/// it as soon as possible.
+#[cfg(unix)]
+#[test]
+fn playtime_without_network() {
+    use gog_core::{db::Db, util::now};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = mock::Mock::new();
+    let base = rt.block_on(server.clone().serve(0));
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = fresh_user(dir.path(), &base);
+    env.push(("MOCK_GAME".into(), "sleep 4".into()));
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut t = with_racer(&env);
+    t.keys("\x03");
+    t.exits();
+
+    let mut offline = env.clone();
+    offline.push(("GOGTTY_TEST_SERVER", "http://127.0.0.1:9"));
+    // The shell keeps the terminal open after gogtty has ended.
+    let line = format!("{}; echo closed; sleep 60", env!("CARGO_BIN_EXE_gogtty"));
+    let mut t = Tui::run(Path::new("/bin/sh"), &["-c", &line], (120, 40), &offline);
+    t.sees("Mock Racer");
+    t.click("Mock Racer");
+    t.sees("Not played yet");
+    t.press(&[ENTER]);
+    t.sees("Mock Racer: running");
+    let db = Db::open(&dir.path().join("data/gogtty/library.db")).unwrap();
+    t.until("the time to count", |_| !db.playtimes().unwrap().is_empty());
+    t.keys("\x03");
+    t.sees("closed");
+    let ended = || db.ended_sessions("42", now()).unwrap();
+    assert!(ended().is_empty(), "the game still runs");
+    t.until("the end of the game", |_| !ended().is_empty());
+    let session = ended().remove(0);
+    assert!((3..10).contains(&session.seconds), "{session:?}");
+    assert_eq!(db.playtimes().unwrap()["1002"].seconds, session.seconds);
+    assert!(server.0.lock().unwrap().sessions.is_empty());
+
+    // Nobody wants to wait an hour for this test.
+    db.add_playtime("1002", Some("42"), Some(session.id), 3600, now()).unwrap();
+    db.end_session(session.id).unwrap();
+    let mut t = Tui::start(&[], (120, 40), &env);
+    t.until("the report", |_| ended().is_empty());
+    let body = serde_json::json!({"session_date": session.start, "time": 60});
+    assert_eq!(server.0.lock().unwrap().sessions, [("1002".to_owned(), body)]);
+    t.sees("Mock Racer");
+    t.click("Mock Racer");
+    t.sees("1h 00m played, last today");
+    t.keys("\x03");
+    t.exits();
+}
+
 /// The same on Windows, where games run without help.
 #[cfg(windows)]
 #[test]

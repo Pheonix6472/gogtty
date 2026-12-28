@@ -56,6 +56,15 @@ gogtty (leaves raw mode, waits)
               `-- umu-run / start.sh / gogtty-browser
 ```
 
+The supervisor also counts the playtime, every 30 seconds and straight into the
+database. So it does not need the interface or a network. On Windows, a thread of
+gogtty does this and ends with it. Sessions wait in the table `sessions` until
+GOG has accepted them. comet does not report any time. What versions before 0.2.1
+have counted is reported once, when the table is created.
+
+While a game runs, gogtty repeats the online status with the id of the game every
+four minutes, because GOG forgets it otherwise, and removes it at the end.
+
 The supervisor is a child subreaper. It asks the focused window to close on the
 first Super+Q and ends the process tree if that does not help. An evdev watcher
 covers games that grab the keyboard, provided the user may read `/dev/input`.

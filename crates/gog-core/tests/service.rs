@@ -124,6 +124,16 @@ async fn store_wishlist_and_achievements() {
     let list = api.achievements(&id, &secret).await.unwrap();
     assert!(list[0].unlocked.is_some() && list[1].unlocked.is_none());
 
+    api.set_playing("1001").await.unwrap();
+    api.clear_status().await.unwrap();
+    assert_eq!(w.mock.lock().social.status, [Some("1001".to_owned()), None]);
+
+    // Also with an access token that has run out meanwhile.
+    w.mock.lock().tokens += 1;
+    api.report_session("1001", 1_790_000_000, 61).await.unwrap();
+    let body = serde_json::json!({"session_date": 1_790_000_000, "time": 61});
+    assert_eq!(w.mock.lock().sessions, [("1001".to_owned(), body)]);
+
     let d = api.details("1001", &locale).await.unwrap();
     assert_eq!(d.slug, "mock_1001");
     assert!(d.description.text.starts_with("A mock game. Its demo is "));

@@ -22,6 +22,7 @@ use gog_run::comet;
 use gog_run::display;
 use gog_run::launch::{Finished, GameOptions, Runner, foreign, game_step, limit_frames};
 use gog_run::plan::Plan;
+use gog_run::playtime::Record;
 use gog_run::runtimes::{Runtimes, Tool, ToolProgress};
 use gog_run::session::{Session, which};
 use gog_run::setup::{Context, Proton};
@@ -61,6 +62,8 @@ struct Inner {
     news: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Held while a runtime is being downloaded.
     installing: tokio::sync::Mutex<()>,
+    /// Held while GOG hears about playtime, so that nothing is told twice.
+    reporting: tokio::sync::Mutex<()>,
     tx: UnboundedSender<Event>,
 }
 
@@ -102,6 +105,7 @@ impl Live {
             phone: Mutex::new(None),
             news: Mutex::new(None),
             installing: tokio::sync::Mutex::new(()),
+            reporting: tokio::sync::Mutex::new(()),
             api,
             db,
             paths,
@@ -411,6 +415,7 @@ impl Live {
                 if announce {
                     self.toast(Level::Good, "Library is up to date");
                 }
+                self.report_playtime().await;
             }
             Err(e) => {
                 if matches!(e, Error::LoginExpired) {
@@ -642,6 +647,7 @@ impl Live {
                     self.send(Event::Live(true));
                     // Includes what happened while there was no connection.
                     self.friends().await;
+                    self.report_playtime().await;
                     loaded = true;
                     let since = std::time::Instant::now();
                     let end = loop {
@@ -791,6 +797,11 @@ impl Live {
         }
         plan.main = game_step(&task, game.platform, &options, proton.as_ref())?;
         let galaxy = settings.galaxy && online;
+        plan.record = Some(Record {
+            database: i.paths.database(),
+            game: id.clone(),
+            user: if galaxy { i.api.auth.user_id().await } else { None },
+        });
         if windows {
             let manifest = Manifest::load(&i.paths.manifest(id))?;
             let redist = if manifest.dependencies.is_empty() {
@@ -864,13 +875,47 @@ impl Live {
         let label =
             if plan.setup.is_empty() { "running" } else { "first-time setup, then running" };
         self.send(Event::Activity(Some(format!("{}: {label}", game.title))));
-        let finished = self.on_screen(runner.run(plan)).await;
+        let finished = {
+            let game = self.on_screen(runner.run(plan));
+            let status = self.show_playing(id);
+            tokio::pin!(game, status);
+            // Trouble with this must not end the wait for the game.
+            let time = || i.db.playtimes().ok().and_then(|p| p.get(id).copied());
+            let mut shown = time();
+            // The first count comes after the setup, with the game itself.
+            let mut playing = false;
+            let mut clock = tokio::time::interval(Duration::from_secs(5));
+            let end = loop {
+                tokio::select! {
+                    end = &mut game => break end,
+                    () = &mut status, if playing && online => {}
+                    _ = clock.tick() => {
+                        let now = time();
+                        if now != shown {
+                            shown = now;
+                            playing = true;
+                            self.library();
+                        }
+                    }
+                }
+            };
+            if playing && online && self.settings().status {
+                let me = self.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = me.0.api.clear_status().await {
+                        tracing::info!("online status: {e}");
+                    }
+                });
+            }
+            end
+        };
         if let Some(c) = helper {
             c.stop().await;
         }
         let Finished { played, code } = finished?;
-        i.db.add_playtime(id, played.as_secs(), util::now())?;
         self.library();
+        let me = self.clone();
+        tokio::spawn(async move { me.report_playtime().await });
         match code {
             Some(0) => {}
             None => self.toast(Level::Error, format!("{} did not start. See its log", game.title)),
@@ -902,7 +947,55 @@ impl Live {
         Ok(())
     }
 
-    // Cloud saves and achievements --------------------------------------------
+    // Playtime, cloud saves and achievements ----------------------------------
+
+    /// Show friends the running game. Never ends by itself.
+    async fn show_playing(&self, game: &str) {
+        loop {
+            let mut pause = Duration::from_secs(60);
+            if self.settings().status {
+                match self.0.api.set_playing(game).await {
+                    // GOG wants to hear from its clients every five minutes.
+                    Ok(()) => pause *= 4,
+                    Err(e) => tracing::info!("online status: {e}"),
+                }
+            }
+            tokio::time::sleep(pause).await;
+        }
+    }
+
+    /// Tell GOG about all sessions it has not heard of. What fails stays in the
+    /// database for the next time: after a game, at the start, or as soon as
+    /// there is a connection again.
+    async fn report_playtime(&self) {
+        let i = &self.0;
+        if !self.settings().galaxy {
+            return;
+        }
+        let _reporting = i.reporting.lock().await;
+        let Some(user) = i.api.auth.user_id().await else { return };
+        let sessions = match i.db.ended_sessions(&user, util::now()) {
+            Ok(s) => s,
+            Err(e) => return tracing::warn!("playtime: {e}"),
+        };
+        for s in sessions {
+            let minutes = s.seconds / 60;
+            // GOG has no smaller unit.
+            if minutes > 0 {
+                match i.api.report_session(&s.game, s.start, minutes).await {
+                    Ok(()) => tracing::info!("told GOG about {minutes} minutes in {}", s.game),
+                    Err(e @ Error::Http { .. }) => {
+                        tracing::warn!("playtime of {}: {e}", s.game);
+                        continue;
+                    }
+                    Err(e) => return tracing::info!("playtime has to wait: {e}"),
+                }
+            }
+            if let Err(e) = i.db.remove_session(s.id) {
+                return tracing::warn!("playtime: {e}");
+            }
+        }
+    }
 
     /// `None` if the game has no cloud saves.
     async fn sync(&self, game: &Installed, direction: Direction) -> Result<Option<Report>> {

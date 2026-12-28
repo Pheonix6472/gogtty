@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use reqwest::{Method, RequestBuilder};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::auth::Auth;
 use crate::endpoints::Endpoints;
@@ -422,6 +422,15 @@ impl Api {
                 visible: i.visible,
             })
             .collect())
+    }
+
+    /// Tell GOG how long a game was played. It counts in minutes.
+    pub async fn report_session(&self, game: &str, start: i64, minutes: u64) -> Result<()> {
+        let user = self.auth.user_id().await.ok_or(Error::NotLoggedIn)?;
+        let url = format!("{}/games/{game}/users/{user}/sessions", self.endpoints.gameplay);
+        let body = json!({"session_date": start, "time": minutes});
+        self.change(Method::POST, &url, Some(body), "your playtime").await?;
+        Ok(())
     }
 
     pub fn request(&self, method: Method, url: &str) -> RequestBuilder {

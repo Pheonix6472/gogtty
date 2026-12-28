@@ -31,6 +31,10 @@ It is not affiliated with or endorsed by GOG sp. z o.o.
   default is the maximum of your monitor
 - Cloud saves for Windows versions, with backups and a question on conflicts
 - Achievements through [comet](https://github.com/imLinguin/comet)
+- Playtime counts while you play, also offline. GOG gets it as soon as there is a
+  connection
+- Friends on GOG see what you play while a game runs. Settings > Games turns it
+  off
 
 **Manage**
 

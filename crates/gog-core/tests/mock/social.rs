@@ -10,7 +10,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, put};
+use axum::routing::{delete, get, post, put};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
@@ -28,6 +28,8 @@ pub struct Social {
     pub sent: Vec<String>,
     pub messages: Vec<Value>,
     pub unread: u32,
+    /// What the client told about its user: a game, or `None` for offline.
+    pub status: Vec<Option<String>>,
     /// Messages the client tried to send.
     pub posts: usize,
     /// Answer messages with a server error.
@@ -55,6 +57,7 @@ impl Default for Social {
             sent: Vec::new(),
             messages: old.collect(),
             unread: 1,
+            status: Vec::new(),
             posts: 0,
             broken: false,
             deaf: false,
@@ -81,6 +84,7 @@ pub fn routes() -> Router<Mock> {
         .route("/users/users/42/invites/{id}", delete(decline))
         .route("/users/users/42/friends/{id}", put(invite).post(accept).delete(remove))
         .route("/presence/statuses", get(statuses))
+        .route("/presence/users/42/status", post(set_status).delete(clear_status))
         .route("/pusher", get(pusher))
 }
 
@@ -223,6 +227,25 @@ async fn statuses(
     let ada = json!({"user_id": "7", "client_id": "77", "game_id": "1001",
                      "data": {"status": "Level 2"}});
     ok(json!({"total_count": 1, "limit": 250, "items": if asked { vec![ada] } else { vec![] }}))
+}
+
+async fn set_status(
+    State(m): State<Mock>,
+    h: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Answer {
+    m.check(&h)?;
+    if body["presence"] != "online" || !body["version"].is_string() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    m.lock().social.status.push(body["game_id"].as_str().map(str::to_owned));
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn clear_status(State(m): State<Mock>, h: HeaderMap) -> Answer {
+    m.check(&h)?;
+    m.lock().social.status.push(None);
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 // Chat ------------------------------------------------------------------------

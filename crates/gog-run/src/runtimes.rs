@@ -41,7 +41,7 @@ impl Tool {
         match self {
             Self::Proton => "runs Windows games",
             Self::Umu => "starts Proton outside of Steam",
-            Self::Comet => "achievements and playtime sync",
+            Self::Comet => "achievements",
         }
     }
 

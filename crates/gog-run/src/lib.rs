@@ -13,6 +13,7 @@ pub mod mouse;
 mod no_console;
 pub mod pages;
 pub mod plan;
+pub mod playtime;
 #[cfg(windows)]
 pub mod process;
 pub mod runtimes;

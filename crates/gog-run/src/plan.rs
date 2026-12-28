@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::playtime::Record;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub label: String,
@@ -37,6 +39,8 @@ pub struct Plan {
     pub tty: Option<String>,
     /// Written when the main step starts, holds its exit code afterwards.
     pub status: Option<PathBuf>,
+    /// Count the time of the main step.
+    pub record: Option<Record>,
 }
 
 impl Plan {

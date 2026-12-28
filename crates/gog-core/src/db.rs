@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS installed (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv        (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS playtime  (id TEXT PRIMARY KEY, seconds INTEGER NOT NULL,
                                       last_played INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions  (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL,
+                                      game TEXT NOT NULL, start INTEGER NOT NULL,
+                                      seconds INTEGER NOT NULL, seen INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS saves     (game TEXT, location TEXT, path TEXT,
                                       local_md5 TEXT NOT NULL, cloud_hash TEXT NOT NULL,
                                       PRIMARY KEY (game, location, path));
@@ -30,6 +33,19 @@ pub struct Playtime {
     pub seconds: u64,
     pub last_played: i64,
 }
+
+/// Time in a game that GOG has not heard of yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaySession {
+    pub id: i64,
+    pub game: String,
+    pub start: i64,
+    pub seconds: u64,
+}
+
+/// A session that nobody has counted for this long is over, even if its end
+/// was never written down. In seconds.
+const ABANDONED: i64 = 180;
 
 /// Hashes of a save file at the time of the last sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,10 +63,22 @@ impl Db {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.execute_batch(SCHEMA)?;
+        let tx = conn.transaction()?;
+        let known = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'sessions')";
+        let known: bool = tx.query_row(known, [], |r| r.get(0))?;
+        tx.execute_batch(SCHEMA)?;
+        if !known {
+            // Older versions only counted. Nobody told GOG about that time.
+            tx.execute(
+                "INSERT INTO sessions (user, game, start, seconds, seen)
+                 SELECT '', id, last_played - seconds, seconds, 0 FROM playtime",
+                [],
+            )?;
+        }
+        tx.commit()?;
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 
@@ -144,12 +172,68 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn add_playtime(&self, id: &str, seconds: u64, now: i64) -> Result<()> {
-        self.conn().execute(
+    /// Add `seconds` that have just passed in a game. With a user they also go
+    /// into a session for GOG, a new one unless `session` is still there.
+    /// Returns the id of the session.
+    pub fn add_playtime(
+        &self,
+        game: &str,
+        user: Option<&str>,
+        session: Option<i64>,
+        seconds: u64,
+        now: i64,
+    ) -> Result<Option<i64>> {
+        let seconds = seconds as i64;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO playtime VALUES (?1, ?2, ?3)
              ON CONFLICT (id) DO UPDATE SET seconds = seconds + ?2, last_played = ?3",
-            params![id, seconds as i64, now],
+            params![game, seconds, now],
         )?;
+        let mut known = None;
+        if let Some(user) = user {
+            let update = "UPDATE sessions SET seconds = seconds + ?2, seen = ?3 WHERE id = ?1";
+            known = session;
+            if tx.execute(update, params![session, seconds, now])? == 0 {
+                tx.execute(
+                    "INSERT INTO sessions (user, game, start, seconds, seen)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![user, game, now - seconds, seconds, now],
+                )?;
+                known = Some(tx.last_insert_rowid());
+            }
+        }
+        tx.commit()?;
+        Ok(known)
+    }
+
+    pub fn end_session(&self, id: i64) -> Result<()> {
+        self.conn().execute("UPDATE sessions SET seen = 0 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Sessions of a user that are over, the oldest first. Those without a user
+    /// are from older versions and belong to whoever is signed in.
+    pub fn ended_sessions(&self, user: &str, now: i64) -> Result<Vec<PlaySession>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, game, start, seconds FROM sessions
+             WHERE user IN (?1, '') AND seen < ?2 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![user, now - ABANDONED], |r| {
+            Ok(PlaySession {
+                id: r.get(0)?,
+                game: r.get(1)?,
+                start: r.get(2)?,
+                seconds: r.get::<_, i64>(3)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn remove_session(&self, id: i64) -> Result<()> {
+        self.conn().execute("DELETE FROM sessions WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -197,9 +281,60 @@ mod tests {
     #[test]
     fn playtime_adds_up() {
         let db = Db::in_memory().unwrap();
-        db.add_playtime("1", 60, 100).unwrap();
-        db.add_playtime("1", 30, 200).unwrap();
+        assert_eq!(db.add_playtime("1", None, None, 60, 100).unwrap(), None);
+        db.add_playtime("1", None, None, 30, 200).unwrap();
         assert_eq!(db.playtimes().unwrap()["1"], Playtime { seconds: 90, last_played: 200 });
+        assert!(db.ended_sessions("", 9999).unwrap().is_empty());
+    }
+
+    #[test]
+    fn sessions_wait_for_their_end() {
+        let db = Db::in_memory().unwrap();
+        let count = |id, seconds, now| db.add_playtime("1", Some("me"), id, seconds, now).unwrap();
+        let id = count(None, 0, 1000);
+        assert_eq!(count(id, 30, 1030), id);
+        let ended = |now| db.ended_sessions("me", now).unwrap();
+        assert!(ended(1040).is_empty());
+        // Somebody pulled the plug.
+        assert_eq!(ended(1300).len(), 1);
+        count(id, 30, 1310);
+        assert!(ended(1320).is_empty());
+        db.end_session(id.unwrap()).unwrap();
+        let all = ended(1320);
+        assert_eq!((all[0].start, all[0].seconds), (1000, 60));
+        assert!(db.ended_sessions("somebody else", 1320).unwrap().is_empty());
+
+        // Signing out keeps them. After sending, the game may still go on.
+        db.clear_account().unwrap();
+        assert_eq!(ended(1320).len(), 1);
+        db.remove_session(id.unwrap()).unwrap();
+        let next = count(id, 30, 1340);
+        assert_ne!(next, id);
+        db.end_session(next.unwrap()).unwrap();
+        assert_eq!((ended(1340)[0].start, ended(1340)[0].seconds), (1310, 30));
+        assert_eq!(db.playtimes().unwrap()["1"].seconds, 90);
+    }
+
+    #[test]
+    fn time_of_older_versions_is_reported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE playtime (id TEXT PRIMARY KEY, seconds INTEGER NOT NULL,
+                                    last_played INTEGER NOT NULL);
+             INSERT INTO playtime VALUES ('1', 7200, 10000);",
+        )
+        .unwrap();
+        drop(old);
+        let db = Db::open(&path).unwrap();
+        let all = db.ended_sessions("me", 10_001).unwrap();
+        assert_eq!((all.len(), all[0].start, all[0].seconds), (1, 2800, 7200));
+        db.remove_session(all[0].id).unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert!(db.ended_sessions("me", 10_001).unwrap().is_empty());
+        assert_eq!(db.playtimes().unwrap()["1"].seconds, 7200);
     }
 
     #[test]

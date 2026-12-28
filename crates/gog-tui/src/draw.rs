@@ -1561,7 +1561,7 @@ impl App {
             ),
             3 => {
                 let mut s = if cfg!(windows) {
-                    "Achievements and playtime need a small tool. It goes to your data folder, \
+                    "Achievements need a small tool. It goes to your data folder, \
                      nothing is installed system-wide.\n"
                 } else {
                     "Windows games need a few tools. They go to your data folder, nothing \

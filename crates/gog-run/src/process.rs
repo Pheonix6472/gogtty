@@ -13,7 +13,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use gog_core::{Error, Result};
-use windows::Win32::Foundation::{ERROR_BAD_EXE_FORMAT, ERROR_ELEVATION_REQUIRED, HANDLE};
+use windows::Win32::Foundation::{
+    ERROR_BAD_EXE_FORMAT, ERROR_ELEVATION_REQUIRED, HANDLE, WAIT_TIMEOUT,
+};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Console::GetConsoleProcessList;
 use windows::Win32::System::JobObjects::{
@@ -21,7 +23,7 @@ use windows::Win32::System::JobObjects::{
     QueryInformationJobObject,
 };
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_NAME_WIN32,
+    CREATE_NO_WINDOW, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
@@ -33,12 +35,15 @@ use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 use crate::launch::Finished;
 use crate::plan::{Plan, Step};
+use crate::playtime::Counter;
 
 /// For programs that have nothing to show.
 pub const NO_WINDOW: u32 = CREATE_NO_WINDOW.0;
 /// Time for the helpers of a program that has ended.
 const GRACE: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(500);
+/// Milliseconds between two looks at the clock.
+const TICK: u32 = 5000;
 /// Installers end with these if everything is in place: done, a newer version
 /// is there already, done but Windows wants to restart (two of them).
 const INSTALLED: [i32; 4] = [0, 1638, 1641, 3010];
@@ -53,7 +58,7 @@ pub fn run(plan: &Plan) -> Result<Finished> {
     };
     for step in &plan.setup {
         note(format!("setup: {}", step.label));
-        match start(step, log.as_ref()).map(|p| p.wait(step)) {
+        match start(step, log.as_ref()).map(|p| p.wait(step, || {})) {
             Ok(code) if INSTALLED.contains(&code) => {
                 if let Some(marker) = &step.marker {
                     let _ = std::fs::write(marker, "");
@@ -70,7 +75,17 @@ pub fn run(plan: &Plan) -> Result<Finished> {
         note(format!("cannot start: {e}"));
         Error::other(format!("{} could not start: {e}", plan.main.label))
     })?;
-    let code = process.wait(&plan.main);
+    let uncounted = |e| note(format!("cannot count the time: {e}"));
+    let record = plan.record.as_ref();
+    let mut counter = record.and_then(|r| Counter::start(r).map_err(uncounted).ok());
+    let code = process.wait(&plan.main, || {
+        if let Some(Err(e)) = counter.as_mut().map(Counter::tick) {
+            uncounted(e);
+        }
+    });
+    if let Some(Err(e)) = counter.map(Counter::finish) {
+        uncounted(e);
+    }
     note(format!("ended with code {code}"));
     Ok(Finished { played: started.elapsed(), code: Some(code) })
 }
@@ -214,13 +229,15 @@ impl Process {
         Self { handle, job }
     }
 
-    /// Wait for the end and return the exit code.
-    fn wait(&self, step: &Step) -> i32 {
+    /// Wait for the end and return the exit code. Calls `tick` now and then.
+    fn wait(&self, step: &Step, mut tick: impl FnMut()) -> i32 {
         let handle = HANDLE(self.handle.as_raw_handle());
         let mut code = 0;
         // SAFETY: the handle is open and may be waited for.
         unsafe {
-            WaitForSingleObject(handle, INFINITE);
+            while WaitForSingleObject(handle, TICK) == WAIT_TIMEOUT {
+                tick();
+            }
             let _ = GetExitCodeProcess(handle, &mut code);
         }
         let Some(job) = &self.job else { return code as i32 };
@@ -229,6 +246,7 @@ impl Process {
             // opened is not part of it.
             Some(home) => {
                 while job.programs().iter().any(|p| inside(p, &home)) {
+                    tick();
                     std::thread::sleep(POLL);
                 }
             }

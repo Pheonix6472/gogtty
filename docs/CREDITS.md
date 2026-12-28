@@ -29,7 +29,9 @@ in December 2026. None of their code was executed.
 | `gog-run/src/task.rs` | gogdl `launch.py` (play task selection) |
 
 The routes for chat and friend requests were found in the scripts of gog.com and
-in the text of GOG's Galaxy SDK library. No code was taken from either.
+in the text of GOG's Galaxy SDK library. No code was taken from either. The
+requests for playtime and online status are those of Heroic's
+`storeManagers/gog/library.ts` and `presence.ts`.
 
 The download engine, the three-way save comparison, the session supervisor and
 the UI were written for gogtty.

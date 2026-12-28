@@ -42,7 +42,7 @@ impl Api {
 
     /// Change something. Unlike other requests this is never repeated after a
     /// failure, or a message could arrive twice.
-    async fn change(
+    pub(crate) async fn change(
         &self,
         method: Method,
         url: &str,
@@ -166,6 +166,28 @@ impl Api {
             online.extend(list(&raw).iter().filter_map(presence));
         }
         Ok(online)
+    }
+
+    /// Show friends that the user plays a game. GOG forgets it after a few
+    /// minutes, so it has to be repeated.
+    pub async fn set_playing(&self, game: &str) -> Result<()> {
+        let url = self.mine(&self.endpoints.presence, &["status"]).await?;
+        let body = json!({
+            "application_type": "gogtty",
+            "force_update": false,
+            "presence": "online",
+            "version": env!("CARGO_PKG_VERSION"),
+            "game_id": game,
+        });
+        self.change(Method::POST, &url, Some(body), "your online status").await?;
+        Ok(())
+    }
+
+    /// Appear offline again.
+    pub async fn clear_status(&self) -> Result<()> {
+        let url = self.mine(&self.endpoints.presence, &["status"]).await?;
+        self.change(Method::DELETE, &url, None, "your online status").await?;
+        Ok(())
     }
 
     // ---- chat ----------------------------------------------------------
